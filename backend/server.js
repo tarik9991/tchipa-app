@@ -16,6 +16,8 @@ app.use(cors({
     'https://www.tchipa.co.uk',
   ],
 }));
+// /shop/cart carries the whole cart (no line cap since 2026-11-30): larger body limit there only.
+app.use('/shop/cart', express.json({ limit: '2mb' }));
 app.use(express.json());
 
 // /admin/* was open to the whole internet (found 2026-09-28): anyone could
@@ -3472,7 +3474,6 @@ db.exec(`CREATE TABLE IF NOT EXISTS shop_carts (
   if (!have.has('app')) db.exec("ALTER TABLE shop_carts ADD COLUMN app TEXT NOT NULL DEFAULT 'tchipa'");
   if (!have.has('sent_at')) db.exec('ALTER TABLE shop_carts ADD COLUMN sent_at TEXT');
 }
-const CART_MAX_LINES = 40;
 const CART_DAYS = 14;                  // carts untouched for longer are hidden and purged
 const cartHits = new Map();            // ip -> recent timestamps (60 pushes / 10 min)
 // /achats only shows the carts of these phones (Tarik, 2026-11-28: « laisse juste ALFA »).
@@ -3488,7 +3489,7 @@ app.post('/shop/cart', (req, res) => {
   if (hits.length >= 60) return res.status(429).json({ error: 'Trop de requêtes' });
   hits.push(now); cartHits.set(ip, hits);
 
-  const raw = Array.isArray(req.body?.items) ? req.body.items.slice(0, CART_MAX_LINES) : [];
+  const raw = Array.isArray(req.body?.items) ? req.body.items : [];
   const items = [];
   for (const it of raw) {
     const productId = Number(it?.productId);

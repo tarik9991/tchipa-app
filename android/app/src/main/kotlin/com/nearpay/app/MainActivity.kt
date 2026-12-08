@@ -24,6 +24,9 @@ class MainActivity : FlutterFragmentActivity() {
                 "status" -> result.success(mapOf(
                     "supported" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O),
                     "running" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && FennecService.running)))
+                // Polled by the setup screen when the client comes back from Android's settings.
+                "canOverlay" -> result.success(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this))
                 "start" -> when {
                     Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> result.success("unsupported")
                     !Settings.canDrawOverlays(this) -> {

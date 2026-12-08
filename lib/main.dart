@@ -3276,6 +3276,14 @@ class Fennec {
     }
   }
 
+  static Future<bool> canOverlay() async {
+    try {
+      return await _ch.invokeMethod<bool>('canOverlay') == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> toggle(BuildContext context) async {
     if (await running()) {
       await _ch.invokeMethod('stop');
@@ -3283,92 +3291,340 @@ class Fennec {
       return;
     }
     if (!context.mounted) return;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text('🦊 Le fennec Tchipa', style: TextStyle(color: AppColors.label, fontWeight: FontWeight.w800)),
-        content: Text(
-            'Un petit fennec reste sur ton écran, même dans Instagram ou TikTok.\n\n'
-            '• Fais-le glisser sur un article et lâche-le : Tchipa trouve le même article, livré en Algérie.\n'
-            '• Touche-le : il cherche dans tout l\'écran.\n'
-            '• Glisse-le sur le ✕ en bas pour le ranger.\n\n'
-            'Android va te demander deux autorisations :\n'
-            '1. « Afficher par-dessus les autres applis » : active Tchipa, puis reviens ici. '
-            'Si Android répond « Application refusée », on te montre comment débloquer.\n'
-            '2. « Capturer l\'écran » : appuie sur « Commencer ». Le fennec ne regarde ton écran '
-            'qu\'au moment où tu le lâches sur un article.',
-            style: TextStyle(color: AppColors.sublabel, fontSize: 13.5, height: 1.35)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Plus tard')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Activer')),
-        ],
-      ),
-    );
-    if (go != true) return;
-    String? r;
-    try {
-      r = await _ch.invokeMethod<String>('start');
-    } catch (_) {
-      r = null;
-    }
-    if (!context.mounted) return;
-    if (r == 'overlay') {
-      // Shown under the Android settings page, so it is there when the client comes back.
-      _overlayHelp(context);
-    } else if (r == 'unsupported' || r == null) {
-      _snack(context, 'Le fennec n\'est pas disponible sur ce téléphone. Utilise le bouton 📷.');
-    }
-  }
-
-  // Android 13+ blocks "Afficher par-dessus les autres applis" for apps installed from an APK
-  // ("App was denied access" / « Application refusée »): it is unlocked from the app info page,
-  // ⋮ → « Autoriser les paramètres restreints ». Tested on a Motorola (Android 15), 2026-12-08.
-  static Future<void> _overlayHelp(BuildContext context) async {
-    final again = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: Text('🦊 Autoriser le fennec', style: TextStyle(color: AppColors.label, fontWeight: FontWeight.w800)),
-        content: SingleChildScrollView(
-          child: Text(
-              'Dans la liste « Afficher par-dessus les autres applis », active Tchipa, puis reviens ici et '
-              'appuie sur « Réessayer ».\n\n'
-              'Android affiche « App was denied access » ou « Application refusée » ?\n'
-              'C\'est une protection d\'Android pour les applis installées hors Play Store. Pour la lever :\n'
-              '1. Appuie sur OK sur ce message.\n'
-              '2. Appuie sur « Ouvrir Tchipa dans les paramètres » ci-dessous.\n'
-              '3. Touche les ⋮ en haut à droite → « Autoriser les paramètres restreints », et confirme.\n'
-              '4. Reviens ici et appuie sur « Réessayer ».',
-              style: TextStyle(color: AppColors.sublabel, fontSize: 13.5, height: 1.4)),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => _ch.invokeMethod('appSettings').catchError((_) => null),
-            child: const Text('Ouvrir Tchipa dans les paramètres'),
-          ),
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Plus tard')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Réessayer')),
-        ],
-      ),
-    );
-    if (again != true || !context.mounted) return;
-    String? r;
-    try {
-      r = await _ch.invokeMethod<String>('start');
-    } catch (_) {
-      r = null;
-    }
-    if (!context.mounted) return;
-    if (r == 'overlay') {
-      _overlayHelp(context);
-    } else if (r != 'ok') {
-      _snack(context, 'Le fennec n\'est pas disponible sur ce téléphone. Utilise le bouton 📷.');
+    final ok = await Navigator.of(context).push<bool>(MaterialPageRoute(builder: (_) => const FennecSetupScreen()));
+    if (ok == true && context.mounted) {
+      _snack(context, '🦊 Le fennec est prêt ! Ouvre Instagram ou TikTok et fais-le glisser sur un article.');
     }
   }
 
   static void _snack(BuildContext context, String msg) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 5)));
+}
+
+// Guided activation of the fennec. No "Réessayer" button: the screen watches the client come back
+// from Android's settings (didChangeAppLifecycleState) and moves on by itself.
+//   overlay   → Android's « Afficher par-dessus les autres applis » list, the client switches Tchipa on
+//   blocked   → back without the permission: Android 13+ refused it (APK outside the Play Store,
+//               « App was denied access »), unlocked from the app info page ⋮ → « Autoriser les
+//               paramètres restreints »; back from there → the overlay list opens again by itself
+//   capture   → Android's « Commencer » (screen capture); service running → screen closes
+enum _FennecStep { intro, overlay, blocked, capture }
+
+class FennecSetupScreen extends StatefulWidget {
+  const FennecSetupScreen({super.key});
+  @override
+  State<FennecSetupScreen> createState() => _FennecSetupScreenState();
+}
+
+class _FennecSetupScreenState extends State<FennecSetupScreen> with WidgetsBindingObserver {
+  _FennecStep _step = _FennecStep.intro;
+  bool _away = false;        // an Android settings page / dialog was opened by us
+  bool _fromAppInfo = false; // that page was the app info page (restricted settings)
+  bool _captureRefused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _away) {
+      _away = false;
+      // The service starts a moment after « Commencer »: give it time before checking.
+      Future.delayed(const Duration(milliseconds: 600), _onBack);
+    }
+  }
+
+  Future<void> _onBack() async {
+    if (!mounted) return;
+    if (await Fennec.running()) {
+      if (mounted) Navigator.pop(context, true);
+      return;
+    }
+    if (await Fennec.canOverlay()) {
+      if (_step == _FennecStep.capture) {
+        setState(() => _captureRefused = true);
+      } else {
+        _go();
+      }
+      return;
+    }
+    if (_fromAppInfo) {
+      _fromAppInfo = false;
+      _go();      // restricted settings now allowed (hopefully): straight back to the overlay list
+    } else {
+      setState(() => _step = _FennecStep.blocked);
+    }
+  }
+
+  // Next Android page: the overlay list if needed, else the capture consent.
+  Future<void> _go() async {
+    String? r;
+    try {
+      r = await Fennec._ch.invokeMethod<String>('start');
+    } catch (_) {
+      r = null;
+    }
+    if (!mounted) return;
+    if (r == 'overlay') {
+      setState(() { _step = _FennecStep.overlay; _away = true; });
+    } else if (r == 'ok') {
+      setState(() { _step = _FennecStep.capture; _captureRefused = false; _away = true; });
+    } else {
+      Fennec._snack(context, 'Le fennec n\'est pas disponible sur ce téléphone. Utilise le bouton 📷.');
+      Navigator.pop(context, false);
+    }
+  }
+
+  void _openAppInfo() {
+    _fromAppInfo = true;
+    _away = true;
+    Fennec._ch.invokeMethod('appSettings').catchError((_) => null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (String title, String text, String button, VoidCallback action) = switch (_step) {
+      _FennecStep.intro => (
+          'Le fennec Tchipa',
+          'Il reste sur ton écran, même dans Instagram ou TikTok. Fais-le glisser sur un article : '
+              'Tchipa trouve le même, livré en Algérie.\n\nActivation en 2 étapes, moins d\'une minute.',
+          'Activer',
+          _go),
+      _FennecStep.overlay => (
+          'Étape 1 sur 2',
+          'Active Tchipa dans la liste, puis reviens ici avec la flèche retour.',
+          'Ouvrir la liste',
+          _go),
+      _FennecStep.blocked => (
+          'Android bloque Tchipa',
+          'C\'est normal pour une appli installée hors Play Store. Ouvre Tchipa dans les paramètres, '
+              'touche ⋮ en haut à droite, puis « Autoriser les paramètres restreints ». '
+              'Reviens ici : on continue tout seuls.',
+          'Ouvrir les paramètres',
+          _openAppInfo),
+      _FennecStep.capture => (
+          'Étape 2 sur 2',
+          _captureRefused
+              ? 'Il faut appuyer sur « Commencer » pour que le fennec puisse voir l\'article. '
+                  'Il ne regarde l\'écran qu\'au moment où tu le lâches.'
+              : 'Appuie sur « Commencer ».',
+          'Recommencer',
+          _go),
+    };
+    return Scaffold(
+      backgroundColor: AppColors.bg,
+      appBar: AppBar(
+        backgroundColor: AppColors.bg,
+        foregroundColor: AppColors.label,
+        elevation: 0,
+        title: const Text('🦊 Activer le fennec'),
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(22, 4, 22, 18),
+          child: Column(children: [
+            Expanded(child: Center(child: _FennecGuide(step: _step))),
+            const SizedBox(height: 18),
+            Text(title,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppColors.label, fontSize: 20, fontWeight: FontWeight.w800)),
+            const SizedBox(height: 8),
+            Text(text,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: AppColors.sublabel, fontSize: 14.5, height: 1.4)),
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              height: 50,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFFFF3D1F),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+                onPressed: action,
+                child: Text(button, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              ),
+            ),
+            if (_step == _FennecStep.overlay)
+              TextButton(
+                onPressed: _openAppInfo,
+                child: Text('Android dit « Application refusée » ?',
+                    style: TextStyle(color: AppColors.sublabel, fontSize: 13)),
+              ),
+            if (_step == _FennecStep.blocked)
+              TextButton(
+                onPressed: _go,
+                child: Text('Pas de message d\'erreur ? Rouvrir la liste',
+                    style: TextStyle(color: AppColors.sublabel, fontSize: 13)),
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+// Looping mock of the Android screen the client is about to see, with a finger showing the gesture.
+// (Drawn, not filmed: works on every phone and in every theme, no video asset to ship.)
+class _FennecGuide extends StatefulWidget {
+  final _FennecStep step;
+  const _FennecGuide({required this.step});
+  @override
+  State<_FennecGuide> createState() => _FennecGuideState();
+}
+
+class _FennecGuideState extends State<_FennecGuide> {
+  int _frame = 0;
+  Timer? _t;
+
+  @override
+  void initState() {
+    super.initState();
+    _t = Timer.periodic(const Duration(milliseconds: 1400), (_) => setState(() => _frame++));
+  }
+
+  @override
+  void didUpdateWidget(_FennecGuide old) {
+    super.didUpdateWidget(old);
+    if (old.step != widget.step) _frame = 0;
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  static const _accent = Color(0xFFFF3D1F);
+
+  Widget _row(String label, {Widget? trailing, bool hi = false}) => AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        margin: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: hi ? _accent.withValues(alpha: 0.14) : Colors.white.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: hi ? _accent : Colors.transparent, width: 1.5),
+        ),
+        child: Row(children: [
+          Expanded(child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 13))),
+          if (trailing != null) trailing,
+        ]),
+      );
+
+  Widget _switch(bool on) => AnimatedContainer(
+        duration: const Duration(milliseconds: 300),
+        width: 38,
+        height: 22,
+        padding: const EdgeInsets.all(3),
+        alignment: on ? Alignment.centerRight : Alignment.centerLeft,
+        decoration: BoxDecoration(
+            color: on ? const Color(0xFF2E7D32) : Colors.white24, borderRadius: BorderRadius.circular(11)),
+        child: Container(width: 16, height: 16, decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle)),
+      );
+
+  // One frame: header + content + where the finger points (fraction of the mock's box).
+  (String, List<Widget>, Alignment?) _scene() {
+    switch (widget.step) {
+      case _FennecStep.intro:
+        final f = _frame % 3;
+        return (
+          'Instagram',
+          [
+            Container(
+              height: 120,
+              decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(10)),
+              alignment: Alignment.center,
+              child: const Text('👜', style: TextStyle(fontSize: 54)),
+            ),
+            const SizedBox(height: 10),
+            _row(f == 2 ? '🦊 Je cherche cet article…' : 'Sac en cuir · 12 000 DA', hi: f == 2),
+          ],
+          [const Alignment(0.85, 0.6), const Alignment(0, -0.35), const Alignment(0, -0.35)][f],
+        );
+      case _FennecStep.overlay:
+        final on = _frame % 3 != 0;
+        return (
+          'Afficher par-dessus les autres applis',
+          [_row('Facebook', trailing: _switch(false)), _row('Tchipa', trailing: _switch(on), hi: true),
+           _row('WhatsApp', trailing: _switch(false))],
+          on ? null : const Alignment(0.8, -0.02),
+        );
+      case _FennecStep.blocked:
+        final f = _frame % 3;
+        return (
+          f == 0 ? 'Infos sur l\'appli' : 'Tchipa',
+          f == 0
+              ? [_row('Tchipa', trailing: const Icon(Icons.more_vert, color: Colors.white, size: 18), hi: true),
+                 _row('Stockage'), _row('Autorisations')]
+              : [_row('Désinstaller pour tous'),
+                 _row('Autoriser les paramètres restreints', hi: true),
+                 if (f == 2) _row('✓ Autorisé', trailing: const Icon(Icons.check_circle, color: Color(0xFF2E7D32), size: 18))],
+          f == 0 ? const Alignment(0.85, -0.55) : (f == 1 ? const Alignment(0.2, -0.2) : null),
+        );
+      case _FennecStep.capture:
+        final f = _frame % 2;
+        return (
+          'Tchipa',
+          [
+            const Text('Commencer à enregistrer ou caster avec Tchipa ?',
+                style: TextStyle(color: Colors.white, fontSize: 13, height: 1.3)),
+            const SizedBox(height: 14),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              const Text('Annuler', style: TextStyle(color: Colors.white54, fontSize: 13)),
+              const SizedBox(width: 16),
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 300),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                    color: f == 1 ? _accent : _accent.withValues(alpha: 0.25),
+                    borderRadius: BorderRadius.circular(18)),
+                child: const Text('Commencer', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)),
+              ),
+            ]),
+          ],
+          const Alignment(0.75, 0.55),
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (header, content, finger) = _scene();
+    return AspectRatio(
+      aspectRatio: 0.78,
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFF1C1F26),
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: Colors.white24, width: 3),
+        ),
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+        child: Stack(children: [
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(header, style: const TextStyle(color: Colors.white70, fontSize: 12.5, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 12),
+            ...content,
+          ]),
+          if (finger != null)
+            AnimatedAlign(
+              duration: const Duration(milliseconds: 500),
+              curve: Curves.easeInOut,
+              alignment: finger,
+              child: const Text('👆', style: TextStyle(fontSize: 34)),
+            ),
+        ]),
+      ),
+    );
+  }
 }
 
 // ── Recherche par photo ─────────────────────────────────────────────────
@@ -3411,8 +3667,8 @@ class LensScreen extends StatefulWidget {
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: const Text('🦊', style: TextStyle(fontSize: 24)),
-                title: Text('Fennec : la bulle flottante', style: TextStyle(color: AppColors.label)),
-                subtitle: Text('Fais-le glisser sur un article dans Instagram ou TikTok',
+                title: Text('Mode avancé : le fennec flottant', style: TextStyle(color: AppColors.label)),
+                subtitle: Text('Une bulle à glisser sur un article dans Instagram ou TikTok (2 autorisations)',
                     style: TextStyle(color: AppColors.sublabel, fontSize: 12)),
                 onTap: () {
                   Navigator.pop(c);

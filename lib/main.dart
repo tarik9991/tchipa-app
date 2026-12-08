@@ -3401,7 +3401,8 @@ class _FennecSetupScreenState extends State<FennecSetupScreen> with WidgetsBindi
           _go),
       _FennecStep.overlay => (
           'Étape 1 sur 2',
-          'Active Tchipa dans la liste, puis reviens ici avec la flèche retour.',
+          'Cherche Tchipa dans la liste (touche 🔍 en haut ou fais défiler), active-le, '
+              'puis reviens ici avec la flèche retour.',
           'Ouvrir la liste',
           _go),
       _FennecStep.blocked => (
@@ -3550,13 +3551,25 @@ class _FennecGuideState extends State<_FennecGuide> {
           ],
           [const Alignment(0.85, 0.6), const Alignment(0, -0.35), const Alignment(0, -0.35)][f],
         );
+      // Android 11+ ignores the package in the intent and always shows the whole list: the client
+      // searches for Tchipa (🔍), finds it, switches it on.
       case _FennecStep.overlay:
-        final on = _frame % 3 != 0;
+        final f = _frame % 4;
+        final typed = ['', 'tch', 'tchipa', 'tchipa'][f];
         return (
           'Afficher par-dessus les autres applis',
-          [_row('Facebook', trailing: _switch(false)), _row('Tchipa', trailing: _switch(on), hi: true),
-           _row('WhatsApp', trailing: _switch(false))],
-          on ? null : const Alignment(0.8, -0.02),
+          [
+            _row(typed.isEmpty ? 'Rechercher' : typed,
+                trailing: const Icon(Icons.search, color: Colors.white70, size: 18), hi: f == 0),
+            const SizedBox(height: 6),
+            if (f < 2) ...[
+              _row('Facebook', trailing: _switch(false)),
+              _row('Instagram', trailing: _switch(false)),
+              _row('Messenger', trailing: _switch(false)),
+            ] else
+              _row('Tchipa', trailing: _switch(f == 3), hi: true),
+          ],
+          [const Alignment(0.85, -0.78), null, const Alignment(0.8, -0.38), null][f],
         );
       case _FennecStep.blocked:
         final f = _frame % 3;

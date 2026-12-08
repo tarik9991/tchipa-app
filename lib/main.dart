@@ -1170,6 +1170,13 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => UpdateCheck.run(context));
+    // PWA opened by the iPhone shortcut "Chercher sur Tchipa": ?photo=<search id> → its results.
+    final photo = kIsWeb ? Uri.base.queryParameters['photo'] : null;
+    if (photo != null && photo.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.push(context, MaterialPageRoute(builder: (_) => LensScreen(searchId: photo)));
+      });
+    }
     if (!kIsWeb) {
       _deepLinks.setMethodCallHandler((call) async {
         if (call.method == 'ping') _consumeDeepLink();
@@ -1911,6 +1918,9 @@ class ShopApi {
   static Future<Map<String, dynamic>> product(int id) => _req('GET', '/shop/products/$id');
 
   // Recherche par photo: the server looks for the same product on 1688 (TMAPI image search, ~5-15 s).
+  static Future<List<dynamic>> lensResult(String id) async =>
+      (await _req('GET', '/shop/lens/${Uri.encodeComponent(id)}'))['items'] as List;
+
   static Future<List<dynamic>> lens(List<int> jpeg) async =>
       (await _req('POST', '/shop/lens',
               body: {'image': base64Encode(jpeg)}, timeout: const Duration(seconds: 75)))['items']
@@ -3244,8 +3254,9 @@ Widget _estimateNote() => Padding(
 // The client picks a screenshot (Instagram/TikTok ad, another shop…) or takes a photo; the server
 // finds the same product on 1688 and returns it priced like the vitrine (≈ until the sheet is opened).
 class LensScreen extends StatefulWidget {
-  final List<int> image;
-  const LensScreen({super.key, required this.image});
+  final List<int>? image;
+  final String? searchId; // results of a search already made (iPhone shortcut → PWA ?photo=<id>)
+  const LensScreen({super.key, this.image, this.searchId});
 
   static Future<void> start(BuildContext context) async {
     final src = await showModalBottomSheet<ImageSource>(
@@ -3315,7 +3326,9 @@ class _LensScreenState extends State<LensScreen> {
   Future<void> _search() async {
     setState(() { _items = null; _err = null; });
     try {
-      final r = await ShopApi.lens(widget.image);
+      final r = widget.image != null
+          ? await ShopApi.lens(widget.image!)
+          : await ShopApi.lensResult(widget.searchId ?? '');
       if (mounted) setState(() => _items = r.map((e) => Map<String, dynamic>.from(e as Map)).toList());
     } on ApiError catch (e) {
       if (mounted) setState(() => _err = e.message);
@@ -3340,11 +3353,13 @@ class _LensScreenState extends State<LensScreen> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
             child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.memory(Uint8List.fromList(widget.image), width: 74, height: 96, fit: BoxFit.cover),
-              ),
-              const SizedBox(width: 12),
+              if (widget.image != null) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.memory(Uint8List.fromList(widget.image!), width: 74, height: 96, fit: BoxFit.cover),
+                ),
+                const SizedBox(width: 12),
+              ],
               Expanded(
                 child: Text(
                   items == null && _err == null

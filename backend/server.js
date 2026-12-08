@@ -3314,6 +3314,10 @@ const LENS_POIDS_KG = 1.0;             // prudent weight for the "≈" price (th
 const LENS_IP_HOURLY = 15;             // photo searches per IP per hour (~40 TMAPI credits each)
 const LENS_DAILY_MAX = 400;
 const LENS_CATEGORIE = 'Photo';
+// iPhone has no floating bubble: an Apple Shortcut (back tap → screenshot → POST /shop/lens) opens
+// this page with the search id; the PWA (same lib/main.dart) shows the results (GET /shop/lens/:id).
+const LENS_PWA_URL = 'https://tarik9991.github.io/tchipa-pwa/?photo=';
+const LENS_KEEP_DAYS = 30;
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS lens_produits (
@@ -3326,7 +3330,13 @@ db.exec(`
     ventes_n     INTEGER,
     created_at   TEXT NOT NULL DEFAULT (datetime('now'))
   );
+  CREATE TABLE IF NOT EXISTS lens_recherches (
+    id         TEXT PRIMARY KEY,           -- random, in the link opened by the iPhone shortcut
+    item_ids   TEXT NOT NULL,              -- JSON array, best match first
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
+db.prepare(`DELETE FROM lens_recherches WHERE created_at < datetime('now', ?)`).run(`-${LENS_KEEP_DAYS} days`);
 
 function lensRow(id) {
   const l = db.prepare('SELECT * FROM lens_produits WHERE item_id = ?').get(id);
@@ -3412,11 +3422,25 @@ app.post('/shop/lens', async (req, res) => {
                px: shopPrice(lot * parseFloat(i.price), 0, lot * LENS_POIDS_KG, fx).prix_client_usd });
     }
   })();
-  const items = keep.map(i => productRow(i.item_id))
+  const items = lensItems(keep.map(i => i.item_id));
+  const sid = randomBytes(9).toString('base64url');
+  db.prepare('INSERT INTO lens_recherches (id, item_ids) VALUES (?, ?)').run(sid, JSON.stringify(items.map(i => i.id)));
+  console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${items.length} gardés (${sid})`);
+  res.json({ id: sid, url: LENS_PWA_URL + sid, items });
+});
+
+function lensItems(ids) {
+  return ids.map(productRow)
     .filter(p => p && p.fiche?.status !== 'indispo')
     .map(p => ({ ...productCard(p), title: p.titre_en || p.titre_fr ? productTitle(p) : 'Modèle trouvé · voir la fiche' }));
-  console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${items.length} gardés`);
-  res.json({ items });
+}
+
+// GET /shop/lens/:id → the results of an earlier photo search (current prices: exact once a sheet was opened)
+app.get('/shop/lens/:id', (req, res) => {
+  const r = db.prepare(`SELECT item_ids FROM lens_recherches WHERE id = ? AND created_at >= datetime('now', ?)`)
+    .get(String(req.params.id), `-${LENS_KEEP_DAYS} days`);
+  if (!r) return res.status(404).json({ error: 'Recherche expirée, refais une capture' });
+  res.json({ items: lensItems(JSON.parse(r.item_ids)) });
 });
 
 // ---------------------------------------------------------------------------

@@ -3336,6 +3336,9 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
+if (!db.prepare('PRAGMA table_info(lens_recherches)').all().some(c => c.name === 'erreur')) {
+  db.exec('ALTER TABLE lens_recherches ADD COLUMN erreur TEXT');   // failed shortcut search: message for the PWA
+}
 db.prepare(`DELETE FROM lens_recherches WHERE created_at < datetime('now', ?)`).run(`-${LENS_KEEP_DAYS} days`);
 
 function lensRow(id) {
@@ -3362,21 +3365,18 @@ async function lensTmapi(path, opts = {}) {
   });
 }
 
-// POST /shop/lens { image: base64 JPEG/PNG <= 300 KB } → { items: [productCard…] }
-app.post('/shop/lens', async (req, res) => {
-  if (!process.env.TMAPI_KEY) return res.status(503).json({ error: 'Recherche photo indisponible pour le moment' });
-  let buf;
-  try { buf = Buffer.from(String(req.body?.image || '').replace(/^data:[^,]*,/, ''), 'base64'); } catch { buf = null; }
+// Photo → 1688 search → { status, body } (body = { id, url, items } or { error }).
+async function lensSearch(buf, ip) {
+  if (!process.env.TMAPI_KEY) return { status: 503, body: { error: 'Recherche photo indisponible pour le moment' } };
   const type = buf && buf[0] === 0xff && buf[1] === 0xd8 ? 'jpeg'
              : buf && buf[0] === 0x89 && buf[1] === 0x50 ? 'png' : null;
-  if (!type) return res.status(400).json({ error: 'Image JPEG ou PNG requise' });
-  if (buf.length > LENS_IMG_MAX) return res.status(413).json({ error: 'Image trop lourde (300 Ko max)' });
-  const ip = req.headers['x-real-ip'] || req.socket.remoteAddress;
+  if (!type) return { status: 400, body: { error: 'Image JPEG ou PNG requise' } };
+  if (buf.length > LENS_IMG_MAX) return { status: 413, body: { error: 'Image trop lourde (300 Ko max)' } };
   const day = new Date().toISOString().slice(0, 10);
   if (day !== lensDay) { lensDay = day; lensDayCount = 0; }
   const hits = (lensIpHits.get(ip) || []).filter(t => Date.now() - t < 3600_000);
   if (lensDayCount >= LENS_DAILY_MAX || hits.length >= LENS_IP_HOURLY) {
-    return res.status(429).json({ error: 'Trop de recherches photo, réessaie dans un moment' });
+    return { status: 429, body: { error: 'Trop de recherches photo, réessaie dans un moment' } };
   }
   lensDayCount++;
   lensIpHits.set(ip, [...hits, Date.now()]);
@@ -3391,7 +3391,7 @@ app.post('/shop/lens', async (req, res) => {
   finally { lensImgs.delete(tok); }
   if (conv?.code !== 200 || !conv.data?.image_url) {
     console.error('[lens] convert', conv?.code, conv?.msg || conv?.message);
-    return res.status(503).json({ error: 'Recherche photo indisponible, réessaie dans un instant' });
+    return { status: 503, body: { error: 'Recherche photo indisponible, réessaie dans un instant' } };
   }
   let found;
   try {
@@ -3399,7 +3399,7 @@ app.post('/shop/lens', async (req, res) => {
   } catch (e) { found = { msg: e.message }; }
   if (found?.code !== 200) {
     console.error('[lens] search', found?.code, found?.msg || found?.message);
-    return res.status(503).json({ error: 'Recherche photo indisponible, réessaie dans un instant' });
+    return { status: 503, body: { error: 'Recherche photo indisponible, réessaie dans un instant' } };
   }
   // Sponsored offers, lots above SHOP_LOT_MAX and bait prices (0.23 ¥ hooks, 2.65 ¥ keyrings using a
   // stolen product photo) are dropped: bait = under a third of the median price of the page.
@@ -3426,7 +3426,31 @@ app.post('/shop/lens', async (req, res) => {
   const sid = randomBytes(9).toString('base64url');
   db.prepare('INSERT INTO lens_recherches (id, item_ids) VALUES (?, ?)').run(sid, JSON.stringify(items.map(i => i.id)));
   console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${items.length} gardés (${sid})`);
-  res.json({ id: sid, url: LENS_PWA_URL + sid, items });
+  return { status: 200, body: { id: sid, url: LENS_PWA_URL + sid, items } };
+}
+
+const lensIp = req => req.headers['x-real-ip'] || req.socket.remoteAddress;
+
+// POST /shop/lens { image: base64 JPEG/PNG <= 300 KB } → { id, url, items: [productCard…] }   (app / PWA)
+app.post('/shop/lens', async (req, res) => {
+  let buf;
+  try { buf = Buffer.from(String(req.body?.image || '').replace(/^data:[^,]*,/, ''), 'base64'); } catch { buf = null; }
+  const r = await lensSearch(buf, lensIp(req));
+  res.status(r.status).json(r.body);
+});
+
+// POST /shop/lens/photo  body = the image file itself → text/plain: the link to open (iPhone shortcut:
+// screenshot → resize → "Obtenir le contenu de l'URL" with a File body → "Ouvrir les URL"). Always 200 with
+// a link, so the shortcut never stops on an error: a failure opens the PWA page that shows the message.
+app.post('/shop/lens/photo', express.raw({ type: () => true, limit: '10mb' }), async (req, res) => {
+  const buf = Buffer.isBuffer(req.body) ? req.body : null;
+  const r = await lensSearch(buf, lensIp(req));
+  let sid = r.body.id;
+  if (!sid) {
+    sid = randomBytes(9).toString('base64url');
+    db.prepare('INSERT INTO lens_recherches (id, item_ids, erreur) VALUES (?, ?, ?)').run(sid, '[]', r.body.error || 'Erreur');
+  }
+  res.type('text/plain').send(LENS_PWA_URL + sid);
 });
 
 function lensItems(ids) {
@@ -3437,9 +3461,10 @@ function lensItems(ids) {
 
 // GET /shop/lens/:id → the results of an earlier photo search (current prices: exact once a sheet was opened)
 app.get('/shop/lens/:id', (req, res) => {
-  const r = db.prepare(`SELECT item_ids FROM lens_recherches WHERE id = ? AND created_at >= datetime('now', ?)`)
+  const r = db.prepare(`SELECT item_ids, erreur FROM lens_recherches WHERE id = ? AND created_at >= datetime('now', ?)`)
     .get(String(req.params.id), `-${LENS_KEEP_DAYS} days`);
   if (!r) return res.status(404).json({ error: 'Recherche expirée, refais une capture' });
+  if (r.erreur) return res.status(422).json({ error: r.erreur });
   res.json({ items: lensItems(JSON.parse(r.item_ids)) });
 });
 

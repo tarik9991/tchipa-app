@@ -303,6 +303,10 @@
     .step:nth-child(5) .step-num { background:rgba(16,185,129,.12); border-color:rgba(16,185,129,.45); color:var(--green); }
     .step h3 { font-size:1.05rem; font-weight:800; margin-bottom:.45rem; line-height:1.3; }
     .step p { font-size:.9rem; color:var(--sub); }
+    .steps.steps-3 { grid-template-columns:repeat(3,1fr); }
+    .faq .a ol { padding-left:1.25rem; margin:.6rem 0; }
+    .faq .a li { margin:.45rem 0; }
+    .faq .a code { font-size:.82em; background:rgba(255,106,0,.1); padding:.1rem .35rem; border-radius:6px; word-break:break-all; }
 
     /* ── LIVRAISON & SUIVI ───────────────────────────────────── */
     .ship { display:grid; grid-template-columns:1fr 1fr; gap:1.4rem; align-items:stretch; }
@@ -653,6 +657,52 @@
   </div>
 </section>
 
+<!-- ── RECHERCHE PAR PHOTO ────────────────────────────────── -->
+<section id="photo" class="sec">
+  <div class="wrap">
+    <div class="sec-head center reveal">
+      <span class="sec-tag">Nouveau · Recherche par photo</span>
+      <h2 class="sec-h2">Vu sur Instagram ? <span class="grad-text">Trouve-le moins cher</span></h2>
+      <p class="sec-lead">Fais une capture d'écran de l'article (Instagram, TikTok, une autre boutique…) : Tchipa le retrouve directement chez le fabricant, avec le prix livré en Algérie, douane comprise.</p>
+    </div>
+    <ol class="steps steps-3">
+      <li class="step reveal">
+        <div class="step-num" aria-hidden="true">1</div>
+        <h3>Fais une capture</h3>
+        <p>Sur la pub ou la photo de l'article qui te plaît, fais une capture d'écran.</p>
+      </li>
+      <li class="step reveal">
+        <div class="step-num" aria-hidden="true">2</div>
+        <h3>Appuie sur 📷 dans la boutique</h3>
+        <p>Dans l'app Tchipa (Android ou version iPhone), appuie sur l'appareil photo dans la barre de recherche et choisis ta capture.</p>
+      </li>
+      <li class="step reveal">
+        <div class="step-num" aria-hidden="true">3</div>
+        <h3>Compare et commande</h3>
+        <p>Tchipa te montre le même article et les modèles les plus proches. Ouvre une fiche pour voir le prix exact livré.</p>
+      </li>
+    </ol>
+    <div class="faq" style="margin-top:1.6rem">
+      <details>
+        <summary>📱 iPhone : chercher en tapotant deux fois le dos du téléphone</summary>
+        <div class="a">
+          Sur iPhone, tu peux créer une seule fois un raccourci « Chercher sur Tchipa ». Ensuite, il te suffit de <strong>tapoter deux fois le dos de ton iPhone</strong> pendant que tu regardes un article : les résultats s'ouvrent tout seuls.
+          <p style="margin-top:.7rem"><strong>1. Créer le raccourci</strong> (5 minutes, une seule fois). Ouvre l'app <strong>Raccourcis</strong>, appuie sur <strong>+</strong> et nomme-le <strong>Chercher sur Tchipa</strong>. Ajoute ces 5 actions dans l'ordre, avec la barre de recherche en bas :</p>
+          <ol>
+            <li><strong>Prendre une capture d'écran</strong>. Rien à régler.</li>
+            <li><strong>Redimensionner l'image</strong> : largeur <strong>720</strong>, hauteur <strong>automatique</strong>.</li>
+            <li><strong>Convertir l'image</strong> : format <strong>JPEG</strong>. Touche la flèche : qualité <strong>70 %</strong>, conserver les métadonnées : <strong>non</strong>.</li>
+            <li><strong>Obtenir le contenu de l'URL</strong> : URL <code>https://api.tchipa.co.uk/shop/lens/photo</code>. Touche la flèche : méthode <strong>POST</strong>, corps de la requête <strong>Fichier</strong>, fichier : <strong>Image convertie</strong>.</li>
+            <li><strong>Ouvrir les URL</strong>. L'entrée doit être « Contenu de l'URL ».</li>
+          </ol>
+          <p><strong>2. L'activer avec le dos du téléphone.</strong> Va dans <strong>Réglages → Accessibilité → Toucher → Toucher le dos → Toucher deux fois</strong> et choisis <strong>Chercher sur Tchipa</strong>.</p>
+          <p style="margin-top:.5rem"><strong>3. L'utiliser.</strong> Sur Instagram ou TikTok, tapote deux fois le dos de ton iPhone. La première fois, appuie sur <strong>Toujours autoriser</strong>. Les résultats s'ouvrent dans Safari.</p>
+        </div>
+      </details>
+    </div>
+  </div>
+</section>
+
 <!-- ── LIVRAISON & SUIVI ──────────────────────────────────── -->
 <section id="livraison" class="sec">
   <div class="wrap">
@@ -754,7 +804,7 @@
       </details>
       <details>
         <summary>J'ai un iPhone, comment faire ?</summary>
-        <div class="a">Ouvre la version web de Tchipa dans <strong>Safari</strong>, puis appuie sur Partager → <strong>Sur l'écran d'accueil</strong>. Elle s'ouvrira comme une application.</div>
+        <div class="a">Ouvre la version web de Tchipa dans <strong>Safari</strong>, puis appuie sur Partager → <strong>Sur l'écran d'accueil</strong>. Elle s'ouvrira comme une application. La recherche par photo y fonctionne aussi, et tu peux même la lancer en tapotant le dos de ton iPhone : voir <a href="#photo">Recherche par photo</a>.</div>
       </details>
     </div>
   </div>

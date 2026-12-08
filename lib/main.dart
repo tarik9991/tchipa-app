@@ -3294,7 +3294,8 @@ class Fennec {
             '• Touche-le : il cherche dans tout l\'écran.\n'
             '• Glisse-le sur le ✕ en bas pour le ranger.\n\n'
             'Android va te demander deux autorisations :\n'
-            '1. « Afficher par-dessus les autres applis » : active Tchipa, puis reviens ici.\n'
+            '1. « Afficher par-dessus les autres applis » : active Tchipa, puis reviens ici. '
+            'Si Android répond « Application refusée », on te montre comment débloquer.\n'
             '2. « Capturer l\'écran » : appuie sur « Commencer ». Le fennec ne regarde ton écran '
             'qu\'au moment où tu le lâches sur un article.',
             style: TextStyle(color: AppColors.sublabel, fontSize: 13.5, height: 1.35)),
@@ -3313,8 +3314,55 @@ class Fennec {
     }
     if (!context.mounted) return;
     if (r == 'overlay') {
-      _snack(context, 'Active « Tchipa » dans la liste, puis reviens et rappuie sur Fennec 🦊');
+      // Shown under the Android settings page, so it is there when the client comes back.
+      _overlayHelp(context);
     } else if (r == 'unsupported' || r == null) {
+      _snack(context, 'Le fennec n\'est pas disponible sur ce téléphone. Utilise le bouton 📷.');
+    }
+  }
+
+  // Android 13+ blocks "Afficher par-dessus les autres applis" for apps installed from an APK
+  // ("App was denied access" / « Application refusée »): it is unlocked from the app info page,
+  // ⋮ → « Autoriser les paramètres restreints ». Tested on a Motorola (Android 15), 2026-12-08.
+  static Future<void> _overlayHelp(BuildContext context) async {
+    final again = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text('🦊 Autoriser le fennec', style: TextStyle(color: AppColors.label, fontWeight: FontWeight.w800)),
+        content: SingleChildScrollView(
+          child: Text(
+              'Dans la liste « Afficher par-dessus les autres applis », active Tchipa, puis reviens ici et '
+              'appuie sur « Réessayer ».\n\n'
+              'Android affiche « App was denied access » ou « Application refusée » ?\n'
+              'C\'est une protection d\'Android pour les applis installées hors Play Store. Pour la lever :\n'
+              '1. Appuie sur OK sur ce message.\n'
+              '2. Appuie sur « Ouvrir Tchipa dans les paramètres » ci-dessous.\n'
+              '3. Touche les ⋮ en haut à droite → « Autoriser les paramètres restreints », et confirme.\n'
+              '4. Reviens ici et appuie sur « Réessayer ».',
+              style: TextStyle(color: AppColors.sublabel, fontSize: 13.5, height: 1.4)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => _ch.invokeMethod('appSettings').catchError((_) => null),
+            child: const Text('Ouvrir Tchipa dans les paramètres'),
+          ),
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Plus tard')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Réessayer')),
+        ],
+      ),
+    );
+    if (again != true || !context.mounted) return;
+    String? r;
+    try {
+      r = await _ch.invokeMethod<String>('start');
+    } catch (_) {
+      r = null;
+    }
+    if (!context.mounted) return;
+    if (r == 'overlay') {
+      _overlayHelp(context);
+    } else if (r != 'ok') {
       _snack(context, 'Le fennec n\'est pas disponible sur ce téléphone. Utilise le bouton 📷.');
     }
   }

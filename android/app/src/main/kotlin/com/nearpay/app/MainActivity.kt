@@ -35,6 +35,11 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success("ok")
                     }
                 }
+                // App info page: Android 13+ "Autoriser les paramètres restreints" lives in its ⋮ menu (sideloaded APK).
+                "appSettings" -> {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    result.success(null)
+                }
                 "stop" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) stopService(Intent(this, FennecService::class.java))
                     result.success(null)

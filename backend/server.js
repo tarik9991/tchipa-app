@@ -18,6 +18,7 @@ app.use(cors({
 }));
 // /shop/cart carries the whole cart (no line cap since 2026-11-30): larger body limit there only.
 app.use('/shop/cart', express.json({ limit: '2mb' }));
+app.use('/shop/lens', express.json({ limit: '600kb' }));   // photo search: base64 JPEG <= 300 KB
 app.use(express.json());
 
 // /admin/* was open to the whole internet (found 2026-09-28): anyone could
@@ -2806,6 +2807,7 @@ const SHOP_POIDS_MAX = {
   'Ados/Pantalons & jeans': 1.0, 'Ados/Ensembles': 1.2, 'Ados/Pyjamas': 0.9, 'Ados/Vestes & manteaux': 1.5,
   'Ados/Chaussures': 1.3,
   'Hijab/Hijabs': 0.35, 'Hijab/Bonnets sous-hijab': 0.25, 'Abaya/Abayas': 1.3,
+  'Photo': 2.0,   // products found by photo search (any category): coat-level cap
 };
 const poidsMaxFor = (cat, sub) => SHOP_POIDS_MAX[`${cat}/${sub}`] ?? SHOP_POIDS_MAX[cat] ?? Infinity;
 const FICHE_MAX_AGE_DAYS = 30;         // older sheets are bought again on open (price/stock drift)
@@ -2931,7 +2933,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS shop_meta (k TEXT PRIMARY KEY, v TEXT)`);
 
 function productRow(id) {
   if (SHOP_HIDDEN_ITEMS.includes(id)) return undefined;
-  const p = cat() && cat().prepare('SELECT * FROM produits WHERE item_id = ?').get(id);
+  let p = cat() && cat().prepare('SELECT * FROM produits WHERE item_id = ?').get(id);
+  if (!p) p = lensRow(id);             // found by photo search, outside the catalogue
   if (!p || !p.estime) return p;
   const f = db.prepare('SELECT * FROM shop_fiches WHERE item_id = ?').get(id) || null;
   if (!f || f.status !== 'ok') return { ...p, fiche: f, variantes_prix: null };
@@ -3291,6 +3294,129 @@ app.post('/admin/shop/orders/:id/status', (req, res) => {
     }
   })();
   res.json({ ok: true, order: orderView(db.prepare('SELECT * FROM shop_orders WHERE id = ?').get(id)) });
+});
+
+// ---------------------------------------------------------------------------
+// LENS — recherche par photo (2026-12-08). The client sends a screenshot (Instagram/TikTok reseller ad…),
+// we look for the same product on 1688 (TMAPI image search) and return it with our price.
+// TMAPI only takes an image by public URL (its direct upload was "under maintenance"), so the photo is
+// served for a few seconds at /shop/lens-img/<random> on api.tchipa.co.uk (TMAPI refuses plain http)
+// and forgotten as soon as convert_url has fetched it. Results go to lens_produits and behave exactly
+// like vitrine products (estime = 1): "≈" price from a prudent weight, exact sheet bought on open,
+// same sheet / cart / order code. Tested 2026-12-08 on real DZ Insta screenshots: a reposted 1688
+// photo or a Shein dress is found (several sellers of the same item); a custom logo only gives lookalikes.
+// ---------------------------------------------------------------------------
+const LENS_TMAPI = 'http://api.tmapi.top/1688';
+const LENS_PUBLIC_BASE = 'https://api.tchipa.co.uk';
+const LENS_IMG_MAX = 300 * 1024;       // TMAPI convert_url refuses bigger images
+const LENS_RESULTS = 12;
+const LENS_POIDS_KG = 1.0;             // prudent weight for the "≈" price (the search page gives none)
+const LENS_IP_HOURLY = 15;             // photo searches per IP per hour (~40 TMAPI credits each)
+const LENS_DAILY_MAX = 400;
+const LENS_CATEGORIE = 'Photo';
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS lens_produits (
+    item_id      INTEGER PRIMARY KEY,
+    titre_cn     TEXT,
+    images       TEXT,
+    url          TEXT,
+    prix_des_usd REAL,
+    prix_max_usd REAL,
+    ventes_n     INTEGER,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
+function lensRow(id) {
+  const l = db.prepare('SELECT * FROM lens_produits WHERE item_id = ?').get(id);
+  return l && { ...l, estime: 1, categorie: LENS_CATEGORIE, sous_categorie: null, titre_fr: null, titre_en: null };
+}
+
+const lensImgs = new Map();            // random token -> JPEG/PNG buffer, lives only during convert_url
+const lensIpHits = new Map();
+let lensDay = '', lensDayCount = 0;
+
+app.get('/shop/lens-img/:tok', (req, res) => {
+  const e = lensImgs.get(String(req.params.tok));
+  if (!e) return res.sendStatus(404);
+  res.type(e.type).set('Cache-Control', 'no-store').send(e.buf);
+});
+
+async function lensTmapi(path, opts = {}) {
+  return tmapiSlot(async () => {
+    const r = await fetch(`${LENS_TMAPI}${path}`, { ...opts,
+      headers: { apikey: process.env.TMAPI_KEY, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) },
+      signal: AbortSignal.timeout(40_000) });
+    return r.json();
+  });
+}
+
+// POST /shop/lens { image: base64 JPEG/PNG <= 300 KB } → { items: [productCard…] }
+app.post('/shop/lens', async (req, res) => {
+  if (!process.env.TMAPI_KEY) return res.status(503).json({ error: 'Recherche photo indisponible pour le moment' });
+  let buf;
+  try { buf = Buffer.from(String(req.body?.image || '').replace(/^data:[^,]*,/, ''), 'base64'); } catch { buf = null; }
+  const type = buf && buf[0] === 0xff && buf[1] === 0xd8 ? 'jpeg'
+             : buf && buf[0] === 0x89 && buf[1] === 0x50 ? 'png' : null;
+  if (!type) return res.status(400).json({ error: 'Image JPEG ou PNG requise' });
+  if (buf.length > LENS_IMG_MAX) return res.status(413).json({ error: 'Image trop lourde (300 Ko max)' });
+  const ip = req.headers['x-real-ip'] || req.socket.remoteAddress;
+  const day = new Date().toISOString().slice(0, 10);
+  if (day !== lensDay) { lensDay = day; lensDayCount = 0; }
+  const hits = (lensIpHits.get(ip) || []).filter(t => Date.now() - t < 3600_000);
+  if (lensDayCount >= LENS_DAILY_MAX || hits.length >= LENS_IP_HOURLY) {
+    return res.status(429).json({ error: 'Trop de recherches photo, réessaie dans un moment' });
+  }
+  lensDayCount++;
+  lensIpHits.set(ip, [...hits, Date.now()]);
+
+  const tok = randomBytes(18).toString('hex');
+  lensImgs.set(tok, { buf, type });
+  let conv;
+  try {
+    conv = await lensTmapi('/tools/image/convert_url',
+                           { method: 'POST', body: JSON.stringify({ url: `${LENS_PUBLIC_BASE}/shop/lens-img/${tok}` }) });
+  } catch (e) { conv = { msg: e.message }; }
+  finally { lensImgs.delete(tok); }
+  if (conv?.code !== 200 || !conv.data?.image_url) {
+    console.error('[lens] convert', conv?.code, conv?.msg || conv?.message);
+    return res.status(503).json({ error: 'Recherche photo indisponible, réessaie dans un instant' });
+  }
+  let found;
+  try {
+    found = await lensTmapi('/search/image?' + new URLSearchParams({ img_url: conv.data.image_url, page: '1' }));
+  } catch (e) { found = { msg: e.message }; }
+  if (found?.code !== 200) {
+    console.error('[lens] search', found?.code, found?.msg || found?.message);
+    return res.status(503).json({ error: 'Recherche photo indisponible, réessaie dans un instant' });
+  }
+  // Sponsored offers, lots above SHOP_LOT_MAX and bait prices (0.23 ¥ hooks, 2.65 ¥ keyrings using a
+  // stolen product photo) are dropped: bait = under a third of the median price of the page.
+  const raw = (found.data?.items || []).filter(i => !i.is_ad && !SHOP_HIDDEN_ITEMS.includes(i.item_id)
+    && Math.max(1, parseInt(i.moq, 10) || 1, parseInt(i.quantity_begin, 10) || 1) <= SHOP_LOT_MAX
+    && parseFloat(i.price) > 0);
+  const prices = raw.map(i => parseFloat(i.price)).sort((a, b) => a - b);
+  const med = prices[Math.floor(prices.length / 2)] || 0;
+  const keep = raw.filter(i => parseFloat(i.price) >= med / 3).slice(0, LENS_RESULTS);
+  const fx = await cnyToUsd();
+  const up = db.prepare(`INSERT INTO lens_produits (item_id, titre_cn, images, url, prix_des_usd, prix_max_usd, ventes_n)
+                         VALUES (@id, @t, @img, @url, @px, @px, @n)
+                         ON CONFLICT(item_id) DO UPDATE SET titre_cn = @t, images = @img, url = @url,
+                           prix_des_usd = @px, prix_max_usd = @px, ventes_n = @n`);
+  db.transaction(() => {
+    for (const i of keep) {
+      const lot = Math.max(1, parseInt(i.moq, 10) || 1, parseInt(i.quantity_begin, 10) || 1);
+      up.run({ id: i.item_id, t: String(i.title || '').slice(0, 200), img: JSON.stringify([i.img].filter(Boolean)),
+               url: url1688(i.item_id), n: i.sale_info?.sale_quantity_int || 0,
+               px: shopPrice(lot * parseFloat(i.price), 0, lot * LENS_POIDS_KG, fx).prix_client_usd });
+    }
+  })();
+  const items = keep.map(i => productRow(i.item_id))
+    .filter(p => p && p.fiche?.status !== 'indispo')
+    .map(p => ({ ...productCard(p), title: p.titre_en || p.titre_fr ? productTitle(p) : 'Modèle trouvé · voir la fiche' }));
+  console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${items.length} gardés`);
+  res.json({ items });
 });
 
 // ---------------------------------------------------------------------------

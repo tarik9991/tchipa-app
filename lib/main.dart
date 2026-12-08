@@ -1,7 +1,7 @@
 import 'dart:math';
 import 'dart:async';
 import 'dart:ui' show ImageFilter;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -1142,6 +1142,16 @@ class _MainScreenState extends State<MainScreen> with WidgetsBindingObserver {
     try {
       link = await _deepLinks.invokeMethod<String>('initial');
     } catch (_) {
+      return;
+    }
+    // Capture made by the fennec bubble (FennecService.kt) → photo search results.
+    if (link != null && link.startsWith('lens:')) {
+      final f = File(link.substring(5));
+      if (!await f.exists() || !mounted) return;
+      final bytes = await f.readAsBytes();
+      if (!mounted) return;
+      setState(() => _idx = 0);
+      Navigator.push(context, MaterialPageRoute(builder: (_) => LensScreen(image: bytes)));
       return;
     }
     final m = RegExp(r'produit[/-](\d+)').firstMatch(link ?? '');
@@ -3250,6 +3260,69 @@ Widget _estimateNote() => Padding(
       ),
     );
 
+// ── 🦊 Fennec : bulle flottante (Android) ───────────────────────────────
+// Native side: FennecService.kt (bubble + screen capture) and MainActivity "tchipa/fennec".
+// A capture comes back as the deep link "lens:<file>" (see _consumeDeepLink).
+class Fennec {
+  static const _ch = MethodChannel('tchipa/fennec');
+  static bool get available => !kIsWeb && !kPlayBuild && defaultTargetPlatform == TargetPlatform.android;
+
+  static Future<bool> running() async {
+    try {
+      final r = await _ch.invokeMethod<Map>('status');
+      return r?['running'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> toggle(BuildContext context) async {
+    if (await running()) {
+      await _ch.invokeMethod('stop');
+      if (context.mounted) _snack(context, '🦊 Fennec rangé. Tu peux le rappeler depuis le bouton 📷.');
+      return;
+    }
+    if (!context.mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text('🦊 Le fennec Tchipa', style: TextStyle(color: AppColors.label, fontWeight: FontWeight.w800)),
+        content: Text(
+            'Un petit fennec reste sur ton écran, même dans Instagram ou TikTok.\n\n'
+            '• Fais-le glisser sur un article et lâche-le : Tchipa trouve le même article, livré en Algérie.\n'
+            '• Touche-le : il cherche dans tout l\'écran.\n'
+            '• Glisse-le sur le ✕ en bas pour le ranger.\n\n'
+            'Android va te demander deux autorisations :\n'
+            '1. « Afficher par-dessus les autres applis » : active Tchipa, puis reviens ici.\n'
+            '2. « Capturer l\'écran » : appuie sur « Commencer ». Le fennec ne regarde ton écran '
+            'qu\'au moment où tu le lâches sur un article.',
+            style: TextStyle(color: AppColors.sublabel, fontSize: 13.5, height: 1.35)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Plus tard')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('Activer')),
+        ],
+      ),
+    );
+    if (go != true) return;
+    String? r;
+    try {
+      r = await _ch.invokeMethod<String>('start');
+    } catch (_) {
+      r = null;
+    }
+    if (!context.mounted) return;
+    if (r == 'overlay') {
+      _snack(context, 'Active « Tchipa » dans la liste, puis reviens et rappuie sur Fennec 🦊');
+    } else if (r == 'unsupported' || r == null) {
+      _snack(context, 'Le fennec n\'est pas disponible sur ce téléphone. Utilise le bouton 📷.');
+    }
+  }
+
+  static void _snack(BuildContext context, String msg) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 5)));
+}
+
 // ── Recherche par photo ─────────────────────────────────────────────────
 // The client picks a screenshot (Instagram/TikTok ad, another shop…) or takes a photo; the server
 // finds the same product on 1688 and returns it priced like the vitrine (≈ until the sheet is opened).
@@ -3286,6 +3359,18 @@ class LensScreen extends StatefulWidget {
               title: Text('Prendre une photo', style: TextStyle(color: AppColors.label)),
               onTap: () => Navigator.pop(c, ImageSource.camera),
             ),
+            if (Fennec.available)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Text('🦊', style: TextStyle(fontSize: 24)),
+                title: Text('Fennec : la bulle flottante', style: TextStyle(color: AppColors.label)),
+                subtitle: Text('Fais-le glisser sur un article dans Instagram ou TikTok',
+                    style: TextStyle(color: AppColors.sublabel, fontSize: 12)),
+                onTap: () {
+                  Navigator.pop(c);
+                  Fennec.toggle(context);
+                },
+              ),
           ]),
         ),
       ),

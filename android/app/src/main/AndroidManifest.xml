@@ -2,6 +2,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
+    <!-- 🦊 Fennec bubble (FennecService.kt): drawn over other apps + screen capture in a foreground service -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:label="Tchipa"
         android:name="${applicationName}"
@@ -37,6 +42,19 @@
                 <data android:scheme="tchipa" android:host="produit"/>
             </intent-filter>
         </activity>
+        <!-- 🦊 Fennec: floating photo search bubble + its screen-capture consent screen.
+             Own taskAffinity: launched over Instagram, it must not bring Tchipa to the front. -->
+        <service
+            android:name=".FennecService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <activity
+            android:name=".FennecPermissionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity="com.nearpay.app.fennec"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

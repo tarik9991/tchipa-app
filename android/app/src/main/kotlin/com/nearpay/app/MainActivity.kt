@@ -1,6 +1,9 @@
 package com.nearpay.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -14,7 +17,31 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        pending = intent?.dataString
+        pending = linkOf(intent)
+        // 🦊 Fennec bubble on/off from the shop (FennecService.kt).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tchipa/fennec").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "status" -> result.success(mapOf(
+                    "supported" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O),
+                    "running" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && FennecService.running)))
+                "start" -> when {
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> result.success("unsupported")
+                    !Settings.canDrawOverlays(this) -> {
+                        startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                        result.success("overlay")
+                    }
+                    else -> {
+                        startActivity(Intent(this, FennecPermissionActivity::class.java))
+                        result.success("ok")
+                    }
+                }
+                "stop" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) stopService(Intent(this, FennecService::class.java))
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
         channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "tchipa/deeplink").apply {
             setMethodCallHandler { call, result ->
                 if (call.method == "initial") {
@@ -27,11 +54,15 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    // tchipa://produit/<id>, or "lens:<file>" = a capture made by the fennec bubble.
+    private fun linkOf(i: Intent?): String? =
+        i?.dataString ?: i?.getStringExtra(FennecService.LENS_EXTRA)?.let { "lens:$it" }
+
     // App already running (launchMode singleTop): store the link and tell Flutter.
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val link = intent.dataString ?: return
+        val link = linkOf(intent) ?: return
         pending = link
         channel?.invokeMethod("ping", null)
     }

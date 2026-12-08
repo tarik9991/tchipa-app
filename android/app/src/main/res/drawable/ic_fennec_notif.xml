@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome fennec silhouette (big ears) for the "bulle active" notification. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:pathData="M36,62 Q6,34 9,6 Q12,1 18,4 Q44,22 56,50 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M72,62 Q102,34,99,6 Q96,1,90,4 Q64,22,52,50 Z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M35,70 Q35,52 54,52 Q73,52 73,70 Q73,84 54,94 Q35,84 35,70 Z"/>
+</vector>

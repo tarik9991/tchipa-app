@@ -43,6 +43,17 @@ class MainActivity : FlutterFragmentActivity() {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                     result.success(null)
                 }
+                // LensScreen got its results: the bubble fox uncovers its eyes (grin when found).
+                "searchDone" -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && FennecService.running) {
+                        runCatching {
+                            startService(Intent(this, FennecService::class.java)
+                                .setAction(FennecService.ACTION_SEARCH_DONE)
+                                .putExtra(FennecService.EXTRA_FOUND, call.arguments == true))
+                        }
+                    }
+                    result.success(null)
+                }
                 "stop" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) stopService(Intent(this, FennecService::class.java))
                     result.success(null)

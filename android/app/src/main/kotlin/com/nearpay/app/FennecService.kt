@@ -14,6 +14,10 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
+import android.graphics.ImageDecoder
+import android.graphics.drawable.Animatable2
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -53,6 +57,8 @@ class FennecService : Service() {
         const val ACTION_START = "com.nearpay.app.fennec.START"     // consent given from the app
         const val ACTION_CONSENT = "com.nearpay.app.fennec.CONSENT" // consent given for a pending capture
         const val ACTION_STOP = "com.nearpay.app.fennec.STOP"
+        const val ACTION_SEARCH_DONE = "com.nearpay.app.fennec.SEARCH_DONE" // LensScreen has its results
+        const val EXTRA_FOUND = "found"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_CAPTURE = "capture"
@@ -76,6 +82,10 @@ class FennecService : Service() {
     private var lastImage: Image? = null         // newest frame, only touched on the main thread
     private var pendingDrop: Point? = null       // capture waiting for a new consent
     private var capturing = false
+    // Fox animation state (see "The fox animations" below).
+    private var hiding = false                   // eyes covered while Tchipa searches
+    private var coverDone = false                // the "cover" clip has finished, "hold" is looping
+    private var pendingFound: Boolean? = null    // search ended while "cover" was still playing
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -101,6 +111,7 @@ class FennecService : Service() {
                 }
             }
             ACTION_STOP -> stopSelf()
+            ACTION_SEARCH_DONE -> searchDone(intent.getBooleanExtra(EXTRA_FOUND, false))
             else -> if (!running) stopSelf()
         }
         return START_NOT_STICKY
@@ -196,6 +207,7 @@ class FennecService : Service() {
         val r = reader
         if (projection == null || d == null || r == null) { askConsent(drop); return }
         capturing = true
+        stopFox()
         lastImage?.close(); lastImage = null
         d.surface = r.surface
         // Hide the fennec just after: the screen changes, so a fresh frame without it is produced.
@@ -219,8 +231,9 @@ class FennecService : Service() {
             runCatching { img.close() }
             null
         }
-        if (file == null) { toast("Capture impossible, réessaie"); return }
+        if (file == null) { toast("Capture impossible, réessaie"); scheduleWink(); return }
         toast("🦊 Je cherche cet article…")
+        startHiding()
         openTchipa(file)
     }
 
@@ -354,6 +367,86 @@ class FennecService : Service() {
         wm.addView(v, lp)
         bubble = v
         bubbleLp = lp
+        scheduleWink()
+    }
+
+    // ── The fox animations ──
+    // res/raw/fox_*.webp, all cut from one Seedance clip of the bubble image (first and last frame =
+    // fennec_bubble.png, so every clip starts and ends on the still image):
+    //   fox_wink     idle, every 12-22 s
+    //   fox_cover    ears folded over the eyes once the capture is sent ("I daren't look at that price")
+    //   fox_hold     eyes still covered, loops while Tchipa searches
+    //   fox_reveal   ears up, big grin with the little teeth: results found
+    //   fox_uncover  ears up without the grin: nothing found, error, or no answer within 25 s
+    // AnimatedImageDrawable = Android 9+. Older phones keep the still image.
+    private val winkTick = Runnable {
+        if (!hiding && !capturing) play(R.raw.fox_wink) { scheduleWink() } else scheduleWink()
+    }
+    private val hideTimeout = Runnable { searchDone(false) }
+
+    private fun scheduleWink() {
+        main.removeCallbacks(winkTick)
+        main.postDelayed(winkTick, (12_000L..22_000L).random())
+    }
+
+    private fun stopFox() {
+        main.removeCallbacks(winkTick)
+        main.removeCallbacks(hideTimeout)
+        hiding = false
+        pendingFound = null
+        bubble?.setImageResource(R.drawable.fennec_bubble)
+    }
+
+    private fun startHiding() {
+        main.removeCallbacks(winkTick)
+        hiding = true
+        coverDone = false
+        pendingFound = null
+        main.postDelayed(hideTimeout, 25_000)
+        play(R.raw.fox_cover) {
+            coverDone = true
+            val f = pendingFound
+            if (f != null) finishHiding(f) else play(R.raw.fox_hold, loop = true)
+        }
+    }
+
+    private fun searchDone(found: Boolean) {
+        if (!hiding) return
+        main.removeCallbacks(hideTimeout)
+        if (coverDone) finishHiding(found) else pendingFound = found
+    }
+
+    private fun finishHiding(found: Boolean) {
+        hiding = false
+        pendingFound = null
+        play(if (found) R.raw.fox_reveal else R.raw.fox_uncover) { scheduleWink() }
+    }
+
+    // Plays one clip on the bubble; `then` runs when it ends (never for a loop). A clip that cannot
+    // be played (Android < 9, decode error) is skipped as if it had ended at once.
+    private fun play(res: Int, loop: Boolean = false, then: (() -> Unit)? = null) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P || !playAnimated(res, loop, then)) then?.invoke()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun playAnimated(res: Int, loop: Boolean, then: (() -> Unit)?): Boolean {
+        val v = bubble ?: return false
+        val d = try {
+            ImageDecoder.decodeDrawable(ImageDecoder.createSource(resources, res))
+        } catch (e: Exception) { null }
+        if (d !is AnimatedImageDrawable) return false
+        d.repeatCount = if (loop) AnimatedImageDrawable.REPEAT_INFINITE else 0
+        if (!loop) d.registerAnimationCallback(object : Animatable2.AnimationCallback() {
+            override fun onAnimationEnd(drawable: Drawable?) {
+                // Ignore a clip that was replaced in the meantime (capture, new state…).
+                if (bubble?.drawable !== d) return
+                bubble?.setImageResource(R.drawable.fennec_bubble)
+                then?.invoke()
+            }
+        })
+        v.setImageDrawable(d)
+        d.start()
+        return true
     }
 
     private fun closeCenter(): Point {

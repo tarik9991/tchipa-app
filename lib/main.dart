@@ -3276,6 +3276,13 @@ class Fennec {
     }
   }
 
+  // Photo search finished: the bubble fox stops hiding its eyes (grin if found, plain uncover if not).
+  // Ignored natively when the fox is not hiding, i.e. when the search came from the 📷 button.
+  static void searchDone(bool found) {
+    if (!available) return;
+    _ch.invokeMethod('searchDone', found).catchError((_) => null);
+  }
+
   static Future<bool> canOverlay() async {
     try {
       return await _ch.invokeMethod<bool>('canOverlay') == true;
@@ -3731,9 +3738,14 @@ class _LensScreenState extends State<LensScreen> {
       final r = widget.image != null
           ? await ShopApi.lens(widget.image!)
           : await ShopApi.lensResult(widget.searchId ?? '');
+      Fennec.searchDone(r.isNotEmpty);
       if (mounted) setState(() => _items = r.map((e) => Map<String, dynamic>.from(e as Map)).toList());
     } on ApiError catch (e) {
+      Fennec.searchDone(false);
       if (mounted) setState(() => _err = e.message);
+    } catch (_) {
+      Fennec.searchDone(false);
+      rethrow;
     }
   }
 

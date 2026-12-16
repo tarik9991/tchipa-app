@@ -30,6 +30,12 @@ class MainActivity : FlutterActivity() {
                     startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                     result.success(null)
                 }
+                // 📷 Search a photographed product (the fox must be out: results show in its panel).
+                "photo" -> {
+                    startActivity(Intent(this, PhotoActivity::class.java)
+                        .putExtra(PhotoActivity.EXTRA_GALLERY, call.arguments == true))
+                    result.success(null)
+                }
                 "stop" -> {
                     stopService(Intent(this, FoxService::class.java))
                     result.success(null)

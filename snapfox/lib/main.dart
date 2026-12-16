@@ -62,6 +62,8 @@ class Fox {
   }
 
   static Future<void> stop() => ch.invokeMethod('stop').catchError((_) => null);
+  // 📷 Camera (false) or gallery (true); results show in the fox's panel, so the fox must be out.
+  static Future<void> photo({bool gallery = false}) => ch.invokeMethod('photo', gallery).catchError((_) => null);
   static Future<void> appSettings() => ch.invokeMethod('appSettings').catchError((_) => null);
 
   static Future<Map> country() async {
@@ -277,10 +279,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         const SizedBox(height: 6),
         Text(
             _running
-                ? 'Drag it onto a product in any app. It will ask before searching — moving it out of the way does nothing.'
+                ? 'Drag it onto a product in any app — it asks before searching. In a shop or in the street? Snap the product with your camera.'
                 : 'It floats over TikTok, Instagram, any shop or website. Two quick Android permissions, under a minute.',
             style: const TextStyle(fontSize: 14.5, color: kGrey, height: 1.4)),
         const SizedBox(height: 14),
+        if (_running) ...[
+          _BigButton(label: '📷  Snap a product in front of you', onTap: () => Fox.photo()),
+          const SizedBox(height: 8),
+          TextButton(onPressed: () => Fox.photo(gallery: true), child: const Text('🖼  Search a photo from my gallery')),
+          const SizedBox(height: 4),
+        ],
         _BigButton(
             label: _running ? 'Put the fox away' : 'Wake up the fox',
             outlined: _running,
@@ -361,7 +369,7 @@ class _HowItWorks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const steps = [
-      ('1', 'Drop the fox on a product', 'In TikTok, Instagram, Amazon, any website. It asks « Find this cheaper? »'),
+      ('1', 'Drop the fox on a product — or snap it', 'In TikTok, Instagram, Amazon, any website. Or take a photo of anything in a shop or in the street.'),
       ('2', 'See the factory prices', 'About 10 matches from 1688, cheapest first, in your currency.'),
       ('3', 'Check it with your own eyes', 'Open the 1688 page in your browser, then tap the fox to translate it.'),
     ];

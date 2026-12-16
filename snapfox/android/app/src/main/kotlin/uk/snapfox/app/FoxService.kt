@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -56,6 +57,8 @@ class FoxService : Service() {
         const val ACTION_CONSENT = "uk.snapfox.app.fox.CONSENT"
         const val ACTION_STOP = "uk.snapfox.app.fox.STOP"
         const val ACTION_RESKIN = "uk.snapfox.app.fox.RESKIN"     // country changed in the app
+        const val ACTION_PHOTO = "uk.snapfox.app.fox.PHOTO"       // search a photo (PhotoActivity), EXTRA_PATH
+        const val EXTRA_PATH = "path"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_CAPTURE = "capture"
@@ -123,6 +126,12 @@ class FoxService : Service() {
                 }
             }
             ACTION_RESKIN -> loadSkin()
+            ACTION_PHOTO -> if (!running) stopSelf() else {
+                val bmp = intent.getStringExtra(EXTRA_PATH)?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
+                if (bmp == null) toast("Couldn't read the photo, try again")
+                else if (busy || capturing) toast("The fox is already busy, one moment…")
+                else { hideChip(); hideMarker(); closePanel(); closeTranslation(); search(bmp, null) }
+            }
             ACTION_STOP -> stopSelf()
             else -> if (!running) stopSelf()
         }
@@ -326,7 +335,7 @@ class FoxService : Service() {
     private fun showPanel(r: SnapApi.Result) {
         closePanel()
         val s = screenSize()
-        val v = ResultsPanel(this, r, onOpen = { open1688(it.url) }, onSeeAll = { url -> open1688(url) },
+        val v = ResultsPanel(this, r, onOpen = { open1688(SnapApi.productUrl(it, r.currency)) }, onSeeAll = { url -> open1688(url) },
             onClose = { closePanel() })
         val lp = WindowManager.LayoutParams(s.x - dp(16), (s.y * 0.62).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -354,7 +363,7 @@ class FoxService : Service() {
         } catch (e: Exception) {
             toast("No browser found to open 1688"); return
         }
-        main.postDelayed({ showHint("Tap me to translate the page 文→A") }, 1500)
+        if (url.contains("1688.com")) main.postDelayed({ showHint("Tap me to translate the page 文→A") }, 1500)
     }
 
     // ── Translate ──
@@ -625,6 +634,8 @@ class FoxService : Service() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
         add(chipButton("🔍  Find it cheaper (whole screen)", true) { hideChip(); perform(Action.Search(null)) })
         add(chipButton("文→A  Translate this page", false) { hideChip(); perform(Action.Translate) })
+        add(chipButton("📷  Take a photo of a product", false) { hideChip(); openPhoto(gallery = false) })
+        add(chipButton("🖼  Search a photo from my gallery", false) { hideChip(); openPhoto(gallery = true) })
         lastResult?.let { r -> add(chipButton("↩  Last results", false) { hideChip(); showPanel(r) }) }
         add(TextView(this).apply {
             text = "Tip: drag me onto a product"
@@ -633,6 +644,14 @@ class FoxService : Service() {
             gravity = Gravity.CENTER
         })
         showChip(col, 8_000)
+    }
+
+    // 📷 Camera / gallery (PhotoActivity) → back here with ACTION_PHOTO.
+    private fun openPhoto(gallery: Boolean) {
+        try {
+            startActivity(Intent(this, PhotoActivity::class.java).putExtra(PhotoActivity.EXTRA_GALLERY, gallery)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        } catch (e: Exception) { toast("Camera unavailable") }
     }
 
     // ── The fox animations (frames recoloured for the country, see FoxSkin) ──

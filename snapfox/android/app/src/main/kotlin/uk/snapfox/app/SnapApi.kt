@@ -21,6 +21,9 @@ object SnapApi {
         val searchUrl: String? get() = searchId?.let { "$BASE/sf/go/$it" }
     }
 
+    // SnapFox's own page for an offer (English sheet, variants, delivered price, ask the fox).
+    fun productUrl(item: Item, currency: String) = "$BASE/sf/o/${item.id}?c=$currency&l=$lang"
+
     // Phone language if the server translates to it, else English.
     val lang: String = java.util.Locale.getDefault().language.takeIf {
         it in setOf("en", "fr", "es", "it", "de", "nl", "pt", "pl", "ar") } ?: "en"

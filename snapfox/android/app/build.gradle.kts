@@ -63,6 +63,8 @@ dependencies {
     // On-device OCR of Chinese text (1688 pages) and translation, no server round trip.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.mlkit:translate:17.0.3")
+    // FileProvider: the camera app writes the photo into SnapFox's cache (PhotoActivity).
+    implementation("androidx.core:core-ktx:1.13.1")
 }
 
 flutter {

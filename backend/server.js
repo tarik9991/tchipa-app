@@ -3019,6 +3019,21 @@ async function tmapiSlot(fn) {
   try { return await fn(); } finally { tmapiActive--; tmapiWaiters.shift()?.(); }
 }
 
+// Raw 1688 sheet (TMAPI item_detail, English) for SnapFox, which prices and caches it itself
+// (sf_sheets). Throws an Error with .status on failure; 404 = removed from 1688.
+async function tmapiItem(id) {
+  if (!process.env.TMAPI_KEY) throw httpError(503, 'sheet unavailable');
+  return tmapiSlot(async () => {
+    const r = await fetch(`${TMAPI_ITEM_URL}?${new URLSearchParams({ item_id: String(id), language: 'en' })}`,
+      { headers: { apikey: process.env.TMAPI_KEY }, signal: AbortSignal.timeout(40_000) });
+    const j = await r.json();
+    if (j?.code === 200 && j.data) return j.data;
+    if (j?.code === 404) throw httpError(404, 'this offer was removed from 1688');
+    console.error('[snapfox] TMAPI item', id, j?.code, j?.msg || j?.message);
+    throw httpError(503, '1688 sheet unavailable, try again in a moment');
+  });
+}
+
 function buySheet(id, ip, cat, sub) {
   if (sheetInflight.has(id)) return sheetInflight.get(id);
   if (!process.env.TMAPI_KEY) return Promise.reject(httpError(503, 'Fiche indisponible pour le moment'));
@@ -3824,7 +3839,7 @@ app.get('/achats/:sig', async (req, res) => {
 
 // SnapFox (UK/EU customers, 1688 → Guangzhou operators → international), see snapfox.js.
 // /admin/snapfox/* is behind the x-admin-token middleware above; /sf/op/* uses operator tokens.
-require('./snapfox').mount(app, db, { lensFind, lensPage, lensIp });
+require('./snapfox').mount(app, db, { lensFind, lensPage, lensIp, tmapiItem });
 
 app.listen(PORT, () => {
   console.log(`Tchipa API actif sur http://localhost:${PORT}`);

@@ -260,6 +260,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (_step == SetupStep.idle) _mainCard() else _setupCard(),
           const SizedBox(height: 22),
           const _HowItWorks(),
+          const SizedBox(height: 6),
+          const Text(
+              '⚠️ SnapFox doesn\'t sell branded goods. Copies of a brand (logo, name or design) are counterfeits: '
+              'illegal to import into the UK and the EU, and seized by customs.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: kGrey, height: 1.35)),
         ]),
       ),
     );

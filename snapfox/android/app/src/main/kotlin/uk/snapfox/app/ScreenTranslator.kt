@@ -8,8 +8,15 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.StaticLayout
 import android.text.TextPaint
+import android.view.Gravity
 import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -118,34 +125,161 @@ class ScreenTranslator(ctx: Context) {
     }
 }
 
-// Full-screen overlay: each translated line on a light label over its Chinese original. Tap = close.
+// Full-screen overlay, Google Lens style: each Chinese line is covered with the page's own background
+// colour (sampled around it on the screenshot) and its translation is written in its place, in a clean
+// font that fits the line's box (wrapping, shrinking, or growing the label a little when the English is
+// longer). Fades in. Bottom pill: « Original » / « Translated » to compare, ✕ to close. Tap elsewhere =
+// close.
 @SuppressLint("ViewConstructor")
-class TranslationOverlay(ctx: Context, private val lines: List<Pair<Rect, String>>, private val onClose: () -> Unit) : View(ctx) {
-    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(238, 255, 250, 240) }
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 255, 106, 0); style = Paint.Style.STROKE; strokeWidth = 2f
-    }
-    private val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(20, 20, 20) }
-    private val loc = IntArray(2)
+class TranslationOverlay(ctx: Context, shot: Bitmap, lines: List<Pair<Rect, String>>, private val onClose: () -> Unit) :
+    FrameLayout(ctx) {
+    private class Label(val area: RectF, val bg: Int, val layout: StaticLayout)
 
-    init { setOnClickListener { onClose() } }
+    private val density = resources.displayMetrics.density
+    private val labels: List<Label>
+    private val page: View
+    private var showingOriginal = false
 
-    override fun onDraw(canvas: Canvas) {
-        // Boxes are in screen pixels; this view may not start at the very top (status bar, cutout).
-        getLocationOnScreen(loc)
-        val minText = 9 * resources.displayMetrics.scaledDensity
-        for ((box, text) in lines) {
-            val r = RectF(box).apply { offset(-loc[0].toFloat(), -loc[1].toFloat()); inset(-3f, -2f) }
-            // Font size: fill the box height, shrink until the text fits its width (but stay readable,
-            // widening the label to the right when needed).
-            var size = (r.height() * 0.78f).coerceAtLeast(minText)
-            tp.textSize = size
-            while (tp.measureText(text) > r.width() && size > minText) { size -= 1f; tp.textSize = size }
-            val w = maxOf(r.width(), tp.measureText(text) + 6f)
-            val label = RectF(r.left, r.top, minOf(width.toFloat(), r.left + w), maxOf(r.bottom, r.top + size * 1.2f))
-            canvas.drawRoundRect(label, 6f, 6f, bg)
-            canvas.drawRoundRect(label, 6f, 6f, edge)
-            canvas.drawText(text, label.left + 3f, label.centerY() - (tp.ascent() + tp.descent()) / 2, tp)
+    init {
+        val font = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        val screenW = resources.displayMetrics.widthPixels.toFloat()
+        labels = lines.mapNotNull { (box, text) ->
+            if (text.isBlank() || box.width() < 4 || box.height() < 4) return@mapNotNull null
+            val bg = backgroundAround(shot, box)
+            val ink = if (luminance(bg) > 0.55) Color.rgb(17, 17, 17) else Color.WHITE
+            makeLabel(RectF(box), text, bg, ink, font, screenW)
         }
+        page = object : View(ctx) {
+            private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            private val loc = IntArray(2)
+            override fun onDraw(canvas: Canvas) {
+                // Boxes are in screen pixels; this view may not start at the very top (status bar, cutout).
+                getLocationOnScreen(loc)
+                canvas.save()
+                canvas.translate(-loc[0].toFloat(), -loc[1].toFloat())
+                val r = 3 * density
+                for (l in labels) {
+                    bgPaint.color = l.bg
+                    canvas.drawRoundRect(l.area, r, r, bgPaint)
+                    canvas.save()
+                    canvas.translate(l.area.left + PAD_X * density,
+                        l.area.top + (l.area.height() - l.layout.height) / 2f)
+                    l.layout.draw(canvas)
+                    canvas.restore()
+                }
+                canvas.restore()
+            }
+        }.apply { setOnClickListener { onClose() } }
+        addView(page, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(pill(ctx), LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = (56 * density).toInt() })
+        alpha = 0f
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        animate().alpha(1f).setDuration(220).start()
+    }
+
+    private fun pill(ctx: Context): View {
+        val dp = { v: Int -> (v * density).toInt() }
+        val toggle = TextView(ctx)
+        fun refresh() {
+            toggle.text = if (showingOriginal) "文→A  Translated" else "文  Original"
+        }
+        toggle.apply {
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(Color.WHITE)
+            setPadding(dp(16), dp(10), dp(12), dp(10))
+            setOnClickListener {
+                showingOriginal = !showingOriginal
+                page.animate().alpha(if (showingOriginal) 0f else 1f).setDuration(160).start()
+                refresh()
+            }
+        }
+        refresh()
+        val close = TextView(ctx).apply {
+            text = "✕"
+            textSize = 15f
+            setTextColor(Color.argb(220, 255, 255, 255))
+            setPadding(dp(12), dp(10), dp(16), dp(10))
+            setOnClickListener { onClose() }
+            contentDescription = "Close the translation"
+        }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            elevation = 8 * density
+            background = GradientDrawable().apply {
+                setColor(Color.argb(235, 32, 32, 36)); cornerRadius = 24 * density
+            }
+            addView(toggle)
+            addView(View(ctx).apply { setBackgroundColor(Color.argb(70, 255, 255, 255)) },
+                LinearLayout.LayoutParams(dp(1), dp(20)))
+            addView(close)
+        }
+    }
+
+    // Font size: about the height of the Chinese line, shrunk until the translation fits the box (on
+    // several lines if the box is tall enough). If it still doesn't fit at the minimum size, the label
+    // grows to the right (up to the screen edge), then downwards.
+    private fun makeLabel(box: RectF, text: String, bg: Int, ink: Int, font: Typeface, screenW: Float): Label {
+        val padX = PAD_X * density
+        val minSize = 9.5f * density
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = ink; typeface = font }
+        val area = RectF(box).apply { inset(-2 * density, -1.5f * density) }
+        var size = (box.height() * 0.68f).coerceIn(minSize, 22 * density)
+        var layout: StaticLayout
+        while (true) {
+            tp.textSize = size
+            layout = layout(text, tp, (area.width() - 2 * padX).toInt().coerceAtLeast(1))
+            if (layout.height <= area.height() + 1 && maxLineWidth(layout) <= area.width() - 2 * padX + 1) break
+            if (size <= minSize) break
+            size = maxOf(minSize, size - 0.5f * density)
+        }
+        if (layout.height > area.height()) {
+            area.right = maxOf(area.right, minOf(screenW - 2 * density,
+                area.left + tp.measureText(text) + 2 * padX))
+            layout = layout(text, tp, (area.width() - 2 * padX).toInt().coerceAtLeast(1))
+            if (layout.height > area.height()) area.bottom = area.top + layout.height + 2 * density
+        }
+        return Label(area, bg, layout)
+    }
+
+    private fun layout(text: String, tp: TextPaint, width: Int): StaticLayout =
+        StaticLayout.Builder.obtain(text, 0, text.length, tp, width)
+            .setLineSpacing(0f, 0.92f).setIncludePad(false).setMaxLines(6)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END).build()
+
+    private fun maxLineWidth(l: StaticLayout): Float = (0 until l.lineCount).maxOfOrNull { l.getLineWidth(it) } ?: 0f
+
+    companion object {
+        private const val PAD_X = 2f
+
+        // Page colour around a line: pixels sampled on a ring just outside the box; the most common colour
+        // (quantised) wins, so a few dark text pixels in the ring don't tint the label.
+        fun backgroundAround(b: Bitmap, box: Rect): Int {
+            val ring = Rect(box).apply { inset(-3, -3) }
+            ring.intersect(0, 0, b.width - 1, b.height - 1)
+            val counts = HashMap<Int, Int>()
+            val sums = HashMap<Int, IntArray>()
+            fun add(x: Int, y: Int) {
+                val p = b.getPixel(x, y)
+                val key = (Color.red(p) shr 4 shl 8) or (Color.green(p) shr 4 shl 4) or (Color.blue(p) shr 4)
+                counts[key] = (counts[key] ?: 0) + 1
+                val s = sums.getOrPut(key) { IntArray(3) }
+                s[0] += Color.red(p); s[1] += Color.green(p); s[2] += Color.blue(p)
+            }
+            val stepX = maxOf(1, ring.width() / 24)
+            val stepY = maxOf(1, ring.height() / 8)
+            for (x in ring.left..ring.right step stepX) { add(x, ring.top); add(x, ring.bottom) }
+            for (y in ring.top..ring.bottom step stepY) { add(ring.left, y); add(ring.right, y) }
+            val best = counts.maxByOrNull { it.value } ?: return Color.WHITE
+            val s = sums.getValue(best.key)
+            return Color.rgb(s[0] / best.value, s[1] / best.value, s[2] / best.value)
+        }
+
+        fun luminance(c: Int): Double = (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) / 255.0
     }
 }

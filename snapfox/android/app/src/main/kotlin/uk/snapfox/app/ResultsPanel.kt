@@ -66,6 +66,14 @@ class ResultsPanel(
             setTextColor(Color.rgb(110, 110, 110))
             setPadding(0, dp(2), 0, dp(6))
         })
+        if (result.items.isNotEmpty()) addView(TextView(ctx).apply {
+            text = "⚠️ SnapFox doesn't sell branded goods. Copies of a brand (logo, name or design) are " +
+                   "counterfeits: illegal to import and seized by customs."
+            textSize = 11.5f
+            setTextColor(Color.rgb(122, 72, 0))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            background = GradientDrawable().apply { setColor(Color.rgb(255, 243, 224)); cornerRadius = dp(8).toFloat() }
+        }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
 
         if (result.items.isNotEmpty()) {
             val list = LinearLayout(ctx).apply { orientation = VERTICAL }

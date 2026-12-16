@@ -903,6 +903,7 @@ function listPage(s) {
   .d { color:var(--grey); font-size:11.5px; }
   #more { grid-column:1/-1; text-align:center; color:var(--grey); padding:18px; }
   .note { margin:0 12px 24px; color:var(--grey); font-size:12px; text-align:center; }
+  .warn { margin:10px 12px 0; padding:8px 11px; border-radius:10px; background:#fff3e0; color:#7a4800; font-size:12.5px; }
 </style></head>
 <body>
 <header>
@@ -914,6 +915,7 @@ function listPage(s) {
     <button data-s="sold">Most sold</button>
   </div>
 </header>
+<div class="warn">⚠️ SnapFox doesn't sell branded goods. Copies of a brand (logo, name or design) are counterfeits: they are illegal to import into the UK and the EU and are seized by customs. Please only order unbranded products.</div>
 <main id="grid"><div id="more">Loading…</div></main>
 <p class="note">Factory prices on 1688 · ≈ delivered to you by SnapFox (estimate for 0.5 kg).<br>Tap an offer to open it on 1688, then tap the fox to translate the page.</p>
 <script>

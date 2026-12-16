@@ -382,12 +382,12 @@ class FoxService : Service() {
                 main.post {
                     server.onSuccess { out ->
                         done()
-                        showTranslation(lines.mapIndexed { i, l -> l.box to out[i] })
+                        showTranslation(bmp, lines.mapIndexed { i, l -> l.box to out[i] })
                     }.onFailure {
                         t.translateAll(texts, onModel = { toast("Downloading the translator (first time only)…") }) { out ->
                             done()
                             if (out == null) { toast("Translator unavailable — check your connection"); return@translateAll }
-                            showTranslation(lines.mapIndexed { i, l -> l.box to out[i] })
+                            showTranslation(bmp, lines.mapIndexed { i, l -> l.box to out[i] })
                         }
                     }
                 }
@@ -409,10 +409,10 @@ class FoxService : Service() {
         return n > 0 && dark > n * 0.98
     }
 
-    private fun showTranslation(lines: List<Pair<Rect, String>>) {
+    private fun showTranslation(shot: Bitmap, lines: List<Pair<Rect, String>>) {
         closeTranslation()
         val s = screenSize()
-        val v = TranslationOverlay(this, lines) { closeTranslation() }
+        val v = TranslationOverlay(this, shot, lines) { closeTranslation() }
         val lp = WindowManager.LayoutParams(s.x, s.y,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -426,7 +426,7 @@ class FoxService : Service() {
         runCatching { wm.addView(v, lp) }
         translation = v
         bubbleToFront()
-        showHint("Tap the page to close the translation")
+        showHint("Tap anywhere to close · « Original » to compare")
     }
 
     private fun closeTranslation() {

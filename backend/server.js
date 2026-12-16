@@ -3365,8 +3365,9 @@ async function lensTmapi(path, opts = {}) {
   });
 }
 
-// Photo → 1688 search → { status, body } (body = { id, url, items } or { error }).
-async function lensSearch(buf, ip) {
+// Photo → raw 1688 offers, filtered → { status, body: { error } } or { status: 200, raw: [TMAPI items] }.
+// Shared with SnapFox (snapfox.js /sf/lens), which prices them itself.
+async function lensFind(buf, ip) {
   if (!process.env.TMAPI_KEY) return { status: 503, body: { error: 'Recherche photo indisponible pour le moment' } };
   const type = buf && buf[0] === 0xff && buf[1] === 0xd8 ? 'jpeg'
              : buf && buf[0] === 0x89 && buf[1] === 0x50 ? 'png' : null;
@@ -3409,6 +3410,15 @@ async function lensSearch(buf, ip) {
   const prices = raw.map(i => parseFloat(i.price)).sort((a, b) => a - b);
   const med = prices[Math.floor(prices.length / 2)] || 0;
   const keep = raw.filter(i => parseFloat(i.price) >= med / 3).slice(0, LENS_RESULTS);
+  console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${keep.length} gardés`);
+  return { status: 200, raw: keep };
+}
+
+// Photo → 1688 search → { status, body } (body = { id, url, items } or { error }).
+async function lensSearch(buf, ip) {
+  const f = await lensFind(buf, ip);
+  if (f.status !== 200) return f;
+  const keep = f.raw;
   const fx = await cnyToUsd();
   const up = db.prepare(`INSERT INTO lens_produits (item_id, titre_cn, images, url, prix_des_usd, prix_max_usd, ventes_n)
                          VALUES (@id, @t, @img, @url, @px, @px, @n)
@@ -3425,7 +3435,7 @@ async function lensSearch(buf, ip) {
   const items = lensItems(keep.map(i => i.item_id));
   const sid = randomBytes(9).toString('base64url');
   db.prepare('INSERT INTO lens_recherches (id, item_ids) VALUES (?, ?)').run(sid, JSON.stringify(items.map(i => i.id)));
-  console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${items.length} gardés (${sid})`);
+  console.log(`[lens] ${ip} : recherche ${sid}, ${items.length} fiches`);
   return { status: 200, body: { id: sid, url: LENS_PWA_URL + sid, items } };
 }
 
@@ -3803,6 +3813,10 @@ app.get('/achats/:sig', async (req, res) => {
   });
   try { tx(); } catch (e) { console.error('[migration] phones:', e.message); }
 })();
+
+// SnapFox (UK/EU customers, 1688 → Guangzhou operators → international), see snapfox.js.
+// /admin/snapfox/* is behind the x-admin-token middleware above; /sf/op/* uses operator tokens.
+require('./snapfox').mount(app, db, { lensFind, lensIp });
 
 app.listen(PORT, () => {
   console.log(`Tchipa API actif sur http://localhost:${PORT}`);

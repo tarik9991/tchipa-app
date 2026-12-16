@@ -1,0 +1,94 @@
+name: Build SnapFox APK
+
+on:
+  push:
+    branches: [main]
+    paths: ['snapfox/**', '.github/workflows/build-snapfox.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: snapfox
+
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.6'
+          channel: stable
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Set up release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD:  ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD:    ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS:       ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No ANDROID_KEYSTORE_BASE64 secret set — release will use the debug key."
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/tchipa-release.jks
+          cat > android/key.properties <<EOT
+          storePassword=$STORE_PASSWORD
+          keyPassword=$KEY_PASSWORD
+          keyAlias=$KEY_ALIAS
+          storeFile=tchipa-release.jks
+          EOT
+          echo "Release keystore installed — building with the stable key."
+
+      - name: Test
+        run: flutter test
+
+      - name: Build APK
+        run: |
+          flutter build apk --release --build-number=${{ github.run_number }} \
+            --dart-define=BUILD_NUMBER=${{ github.run_number }}
+          # Read by the app on launch (UpdateCheck) to offer the new APK.
+          echo '{"build": ${{ github.run_number }}}' > build/app/outputs/flutter-apk/version.json
+
+      - name: Rename APK
+        run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/snapfox.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapfox
+          path: snapfox/build/app/outputs/flutter-apk/snapfox.apk
+
+      - name: Delete existing snapfox-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete snapfox-latest --yes --cleanup-tag --repo ${{ github.repository }} || true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: snapfox-latest
+          name: SnapFox Latest
+          make_latest: false
+          files: |
+            snapfox/build/app/outputs/flutter-apk/snapfox.apk
+            snapfox/build/app/outputs/flutter-apk/version.json

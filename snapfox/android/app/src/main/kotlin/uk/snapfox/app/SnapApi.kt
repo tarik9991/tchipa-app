@@ -1,0 +1,80 @@
+package uk.snapfox.app
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+// HTTP for the bubble (runs inside FoxService, so it works while SnapFox's Flutter UI is closed).
+object SnapApi {
+    // Same VPS as Tchipa for now; api.snapfox.uk once the domain is bought.
+    const val BASE = "https://api.tchipa.co.uk"
+
+    data class Item(val id: String, val titleCn: String, var title: String, val image: String?, val lot: Int,
+                    val priceCny: Double, val priceMinor: Long, val deliveredMinor: Long, val sales: Int,
+                    val url: String)
+    data class Result(val currency: String, val items: List<Item>)
+
+    val io = Executors.newFixedThreadPool(4)
+
+    // POST /sf/lens?currency=GBP, body = JPEG. Throws with a message for the user.
+    fun lens(jpeg: ByteArray, currency: String): Result {
+        val c = URL("$BASE/sf/lens?currency=$currency").openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 15_000
+            c.readTimeout = 60_000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "image/jpeg")
+            c.outputStream.use { it.write(jpeg) }
+            val code = c.responseCode
+            val body = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+            val j = runCatching { JSONObject(body) }.getOrNull()
+            if (code != 200 || j == null) {
+                throw RuntimeException(when (code) {
+                    429 -> "Too many searches — try again in a little while"
+                    413 -> "Picture too large"
+                    else -> "Search unavailable, try again in a moment"
+                })
+            }
+            val arr = j.getJSONArray("items")
+            val items = (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                Item(o.getString("id"), o.optString("title_cn"), o.optString("title_cn"),
+                     o.optString("image").ifBlank { null }, o.optInt("lot", 1), o.optDouble("price_cny"),
+                     o.optLong("price_minor"), o.optLong("delivered_minor"), o.optInt("sales"), o.getString("url"))
+            }
+            return Result(j.optString("currency", currency), items)
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    fun bitmap(url: String, maxPx: Int): Bitmap? = runCatching {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = 15_000
+        // 1688's image CDN answers without a referer; a browser UA avoids the odd 403.
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+        val bytes = c.inputStream.use { it.readBytes() }
+        c.disconnect()
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        var s = 1
+        while (o.outWidth / (s * 2) >= maxPx && o.outHeight / (s * 2) >= maxPx) s *= 2
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
+    }.getOrNull()
+
+    // "£4.86" / "4,86 €" / "$4.86" from minor units.
+    fun money(minor: Long, currency: String): String {
+        val f = java.text.NumberFormat.getCurrencyInstance(when (currency) {
+            "GBP" -> java.util.Locale.UK
+            "EUR" -> java.util.Locale.FRANCE
+            else -> java.util.Locale.US
+        })
+        f.currency = java.util.Currency.getInstance(currency)
+        return f.format(minor / 100.0)
+    }
+}

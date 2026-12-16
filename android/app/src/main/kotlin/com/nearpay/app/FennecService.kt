@@ -35,6 +35,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.RequiresApi
@@ -43,7 +44,10 @@ import java.io.File
 import kotlin.math.hypot
 
 // 🦊 Fennec: floating bubble over the other apps (Instagram, TikTok…) for the photo search.
-//   drag the fennec onto an article and let go → capture of the area around it
+//   drag the fennec onto an article and let go → it ASKS « Chercher cet article ? » (Oui/Non) next to a
+//                                                ring on the spot; Oui → capture of the area around it.
+//                                                (Tarik 16/12: it used to search as soon as it was let go,
+//                                                even when the client only moved it out of the way.)
 //   tap the fennec                             → capture of the whole screen
 //   drag it onto the ✕ at the bottom            → bubble closed
 // The capture goes to Tchipa (MainActivity, action LENS + file path) which runs the same search as
@@ -76,6 +80,8 @@ class FennecService : Service() {
     private var bubble: ImageView? = null
     private var bubbleLp: WindowManager.LayoutParams? = null
     private var closeView: TextView? = null
+    private var askView: View? = null            // « Chercher cet article ? » next to the fennec
+    private var ringView: View? = null           // ring where the fennec was let go
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
@@ -127,6 +133,7 @@ class FennecService : Service() {
         main.removeCallbacksAndMessages(null)
         bubble?.let { runCatching { wm.removeView(it) } }
         closeView?.let { runCatching { wm.removeView(it) } }
+        hideAsk()
         bubble = null
         closeView = null
         releaseProjection(stop = true)
@@ -334,7 +341,7 @@ class FennecService : Service() {
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - downX
                     val dy = e.rawY - downY
-                    if (!dragging && hypot(dx, dy) > slop) { dragging = true; showClose() }
+                    if (!dragging && hypot(dx, dy) > slop) { dragging = true; hideAsk(); showClose() }
                     if (dragging) {
                         lp.x = startX + dx.toInt()
                         lp.y = startY + dy.toInt()
@@ -345,7 +352,7 @@ class FennecService : Service() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val up = e.actionMasked == MotionEvent.ACTION_UP
                     if (!dragging) {
-                        if (up) capture(null)
+                        if (up) { hideAsk(); capture(null) }
                     } else {
                         val close = up && nearClose(lp, size)
                         hideClose()
@@ -356,7 +363,7 @@ class FennecService : Service() {
                             // Back to the nearest side, out of the way.
                             lp.x = if (drop.x < screenSize().x / 2) dp(6) else screenSize().x - size - dp(6)
                             runCatching { wm.updateViewLayout(v, lp) }
-                            if (up) capture(drop)
+                            if (up && !capturing && !hiding) askSearch(drop)
                         }
                     }
                 }
@@ -447,6 +454,78 @@ class FennecService : Service() {
         v.setImageDrawable(d)
         d.start()
         return true
+    }
+
+    // ── « Chercher cet article ? » after a drop ──
+    private val askTimeout = Runnable { hideAsk() }
+
+    private fun askSearch(drop: Point) {
+        hideAsk()
+        val ringSize = dp(84)
+        val ring = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(40, 255, 106, 0))
+                setStroke(dp(3), Color.rgb(255, 106, 0))
+            }
+        }
+        runCatching { wm.addView(ring, overlayLp(ringSize, ringSize, drop.x - ringSize / 2, drop.y - ringSize / 2, touchable = false)) }
+        ringView = ring
+        fun button(label: String, primary: Boolean, onTap: () -> Unit) = TextView(this).apply {
+            text = label
+            textSize = 14f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(if (primary) Color.WHITE else Color.rgb(30, 30, 30))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(if (primary) Color.rgb(255, 106, 0) else Color.rgb(242, 242, 242))
+            }
+            setOnClickListener { onTap() }
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            elevation = dp(8).toFloat()
+            background = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(16).toFloat() }
+            addView(TextView(this@FennecService).apply {
+                text = "Chercher cet article ?"
+                textSize = 14f
+                setTextColor(Color.rgb(30, 30, 30))
+                setPadding(dp(2), 0, dp(8), 0)
+            })
+            addView(button("Oui", true) { hideAsk(); capture(drop) })
+            addView(View(this@FennecService), LinearLayout.LayoutParams(dp(6), 1))
+            addView(button("Non", false) { hideAsk() })
+        }
+        box.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val b = bubbleLp ?: return
+        val size = dp(62)
+        val s = screenSize()
+        val x = if (b.x > s.x / 2) (b.x - box.measuredWidth - dp(6)).coerceAtLeast(dp(4)) else b.x + size + dp(6)
+        val y = (b.y + size / 2 - box.measuredHeight / 2).coerceIn(dp(24), s.y - box.measuredHeight - dp(24))
+        runCatching { wm.addView(box, overlayLp(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, x, y, touchable = true)) }
+        askView = box
+        main.postDelayed(askTimeout, 7_000)
+    }
+
+    private fun hideAsk() {
+        main.removeCallbacks(askTimeout)
+        askView?.let { runCatching { wm.removeView(it) } }
+        ringView?.let { runCatching { wm.removeView(it) } }
+        askView = null
+        ringView = null
+    }
+
+    private fun overlayLp(w: Int, h: Int, x: Int, y: Int, touchable: Boolean) = WindowManager.LayoutParams(w, h,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE),
+        PixelFormat.TRANSLUCENT).apply {
+        gravity = Gravity.TOP or Gravity.START
+        this.x = x
+        this.y = y
     }
 
     private fun closeCenter(): Point {

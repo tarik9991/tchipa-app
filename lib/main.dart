@@ -3414,7 +3414,7 @@ class _FennecSetupScreenState extends State<FennecSetupScreen> with WidgetsBindi
           'Étape 2 sur 2',
           _captureRefused
               ? 'Il faut appuyer sur « Commencer » pour que le fennec puisse voir l\'article. '
-                  'Il ne regarde l\'écran qu\'au moment où tu le lâches.'
+                  'Il ne regarde l\'écran que quand tu lui dis « Oui ».'
               : 'Appuie sur « Commencer ».',
           'Recommencer',
           _go),

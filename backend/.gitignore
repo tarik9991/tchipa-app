@@ -6,3 +6,4 @@ orders.db-journal
 *.before-cleanup-*
 logs/
 *.log
+sf_photos/

@@ -351,11 +351,8 @@ class FoxService : Service() {
     private fun showPanel(r: SnapApi.Result) {
         closePanel()
         val s = screenSize()
-        val v = ResultsPanel(this, r, onOpen = {
-            if (chatItem?.id != it.id) chatLog.clear()
-            chatItem = it; chatCurrency = r.currency
-            open1688(SnapApi.productUrl(it, r.currency))
-        }, onSeeAll = { url -> open1688(url) },
+        val v = ResultsPanel(this, r, onOpen = { remember(it, r); open1688(it.url) },
+            onDetails = { remember(it, r); open1688(SnapApi.productUrl(it, r.currency)) }, onSeeAll = { url -> open1688(url) },
             onClose = { closePanel() })
         val lp = WindowManager.LayoutParams(s.x - dp(16), (s.y * 0.62).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -383,7 +380,7 @@ class FoxService : Service() {
         } catch (e: Exception) {
             toast("No browser found to open 1688"); return
         }
-        if (url.contains("1688.com")) main.postDelayed({ showHint("Tap me to translate the page 文→A") }, 1500)
+        if (url.contains("1688.com")) main.postDelayed({ showHint("Tap me: translate 文→A or talk about it 💬") }, 1500)
     }
 
     // ── Translate ──
@@ -694,6 +691,13 @@ class FoxService : Service() {
     private fun closeChat() {
         chat?.let { runCatching { wm.removeView(it) } }
         chat = null
+    }
+
+    // The offer the user opens becomes what the fox talks about.
+    private fun remember(item: SnapApi.Item, r: SnapApi.Result) {
+        if (chatItem?.id != item.id) chatLog.clear()
+        chatItem = item
+        chatCurrency = r.currency
     }
 
     // Last search's offers, as text for the fox when no product is open.

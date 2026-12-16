@@ -17,14 +17,15 @@ import android.widget.TextView
 
 // The mini table shown over the app the user is in (TikTok, Instagram, a shop…) once the fox has
 // searched: ~10 offers found on 1688, cheapest first. Each row = photo, title (translated), 1688 price
-// in the user's currency and "≈ delivered by SnapFox". A row opens SnapFox's page for that offer (sheet in
-// English, ask the fox, link to 1688); the big button
+// in the user's currency and "≈ delivered by SnapFox". A row opens that offer on 1688 (the fox remembers it:
+// « Talk to me » there talks about it); its 🦊 opens SnapFox's English page for it; the big button
 // opens 1688's own search for the same photo (hundreds of offers, to choose from).
 @SuppressLint("SetTextI18n", "ViewConstructor")
 class ResultsPanel(
     ctx: Context,
     private val result: SnapApi.Result,
-    private val onOpen: (SnapApi.Item) -> Unit,
+    private val onOpen: (SnapApi.Item) -> Unit,          // the offer on 1688
+    private val onDetails: (SnapApi.Item) -> Unit,       // 🦊 SnapFox's page for it (English sheet)
     private val onSeeAll: (String) -> Unit,
     private val onClose: () -> Unit,
 ) : LinearLayout(ctx) {
@@ -93,7 +94,7 @@ class ResultsPanel(
                 setOnClickListener { result.searchUrl?.let(onSeeAll) ?: onOpen(result.items.first()) }
             }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
             addView(TextView(ctx).apply {
-                text = "Hundreds of offers for this product — or tap a row to see it in English and ask me about it."
+                text = "Tap an offer to open it on 1688 (then tap me to translate or talk about it) · 🦊 = details in English"
                 textSize = 11.5f
                 gravity = Gravity.CENTER
                 setTextColor(Color.rgb(130, 130, 130))
@@ -148,7 +149,14 @@ class ResultsPanel(
             setTextColor(Color.rgb(110, 110, 110))
         })
         r.addView(col, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        r.addView(TextView(ctx).apply { text = "↗"; textSize = 18f; setTextColor(orange) })
+        r.addView(TextView(ctx).apply {
+            text = "🦊"
+            textSize = 18f
+            setPadding(dp(8), dp(8), dp(4), dp(8))
+            contentDescription = "Details in English"
+            setOnClickListener { _ -> onDetails(it) }
+        })
+        r.addView(TextView(ctx).apply { text = "↗"; textSize = 18f; setTextColor(orange); setPadding(dp(4), 0, 0, 0) })
         return r
     }
 

@@ -3394,24 +3394,32 @@ async function lensFind(buf, ip) {
     console.error('[lens] convert', conv?.code, conv?.msg || conv?.message);
     return { status: 503, body: { error: 'Recherche photo indisponible, réessaie dans un instant' } };
   }
+  const page = await lensPage(conv.data.image_url, 1);
+  if (!page) return { status: 503, body: { error: 'Recherche photo indisponible, réessaie dans un instant' } };
+  const keep = page.items.slice(0, LENS_RESULTS);
+  console.log(`[lens] ${ip} : ${page.found} résultats 1688, ${keep.length} gardés`);
+  return { status: 200, raw: keep, img: conv.data.image_url };   // img: the photo's path for TMAPI (next pages)
+}
+
+// One page (20 offers) of 1688's image search for an already converted photo, in 1688's order → { found,
+// items } or null. Sponsored offers, lots above SHOP_LOT_MAX and bait prices (0.23 ¥ hooks, 2.65 ¥ keyrings
+// using a stolen product photo) are dropped: bait = under a third of the median price of the page.
+// Shared with SnapFox (/sf/s/:id, the full list).
+async function lensPage(imgUrl, page) {
   let found;
   try {
-    found = await lensTmapi('/search/image?' + new URLSearchParams({ img_url: conv.data.image_url, page: '1' }));
+    found = await lensTmapi('/search/image?' + new URLSearchParams({ img_url: imgUrl, page: String(page) }));
   } catch (e) { found = { msg: e.message }; }
   if (found?.code !== 200) {
     console.error('[lens] search', found?.code, found?.msg || found?.message);
-    return { status: 503, body: { error: 'Recherche photo indisponible, réessaie dans un instant' } };
+    return null;
   }
-  // Sponsored offers, lots above SHOP_LOT_MAX and bait prices (0.23 ¥ hooks, 2.65 ¥ keyrings using a
-  // stolen product photo) are dropped: bait = under a third of the median price of the page.
   const raw = (found.data?.items || []).filter(i => !i.is_ad && !SHOP_HIDDEN_ITEMS.includes(i.item_id)
     && Math.max(1, parseInt(i.moq, 10) || 1, parseInt(i.quantity_begin, 10) || 1) <= SHOP_LOT_MAX
     && parseFloat(i.price) > 0);
   const prices = raw.map(i => parseFloat(i.price)).sort((a, b) => a - b);
   const med = prices[Math.floor(prices.length / 2)] || 0;
-  const keep = raw.filter(i => parseFloat(i.price) >= med / 3).slice(0, LENS_RESULTS);
-  console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${keep.length} gardés`);
-  return { status: 200, raw: keep, img: conv.data.image_url };   // img: the photo on alicdn (1688 image search)
+  return { found: found.data?.items?.length || 0, items: raw.filter(i => parseFloat(i.price) >= med / 3) };
 }
 
 // Photo → 1688 search → { status, body } (body = { id, url, items } or { error }).
@@ -3816,7 +3824,7 @@ app.get('/achats/:sig', async (req, res) => {
 
 // SnapFox (UK/EU customers, 1688 → Guangzhou operators → international), see snapfox.js.
 // /admin/snapfox/* is behind the x-admin-token middleware above; /sf/op/* uses operator tokens.
-require('./snapfox').mount(app, db, { lensFind, lensIp });
+require('./snapfox').mount(app, db, { lensFind, lensPage, lensIp });
 
 app.listen(PORT, () => {
   console.log(`Tchipa API actif sur http://localhost:${PORT}`);

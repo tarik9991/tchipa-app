@@ -171,9 +171,12 @@ test('/sf/lens: cheapest first, converted to the asked currency, with a delivere
     price: String(80 - i * 3), sale_info: { sale_quantity_int: i } }));
   raw.push({ item_id: 2000, title: '两件起批', img: null, price: '10', moq: '2' });   // lot of 2 → 20 ¥
   let gotBytes = 0;
+  const pageCalls = [];
   sf.mount(app, db, { noTimer: true, log: () => {},
     lensFind: async buf => { gotBytes = buf.length; return { status: 200, raw, img: 'https://cbu01.alicdn.com/x.jpg' }; },
-    lensIp: () => '1.2.3.4', translateEngine: async texts => texts.map(t => 'EN:' + t) });
+    lensIp: () => '1.2.3.4', translateEngine: async texts => texts.map(t => 'EN:' + t),
+    lensPage: async (img, n) => { pageCalls.push([img, n]);
+      return { found: n < 3 ? 20 : 0, items: n < 3 ? [{ item_id: 9000 + n, title: '第' + n + '页', img: null, price: '5' }] : [] }; } });
   const server = await new Promise(r => { const s = app.listen(0, () => r(s)); });
   try {
     const r = await fetch(`http://127.0.0.1:${server.address().port}/sf/lens?currency=eur`,
@@ -192,11 +195,25 @@ test('/sf/lens: cheapest first, converted to the asked currency, with a delivere
     assert.ok(it.delivered_minor > it.price_minor);
     assert.match(it.url, /^https:\/\/detail\.1688\.com\/offer\/\d+\.html$/);
     assert.equal(it.title, 'EN:' + it.title_cn);
-    // "See all on 1688": image search by default, keyword search on demand, from the most relevant offer.
-    const base = `http://127.0.0.1:${server.address().port}/sf/go/${j.search_id}`;
+    // "See all the offers": our own full list by default (1688's searches need an account), the 1688
+    // searches on demand.
+    const host = `http://127.0.0.1:${server.address().port}`;
+    const base = `${host}/sf/go/${j.search_id}`;
     const go = await fetch(base, { redirect: 'manual' });
     assert.equal(go.status, 302);
-    assert.match(go.headers.get('location'), /^https:\/\/s\.1688\.com\/youyuan\/.*imageAddress=https%3A%2F%2Fcbu01/);
+    assert.equal(go.headers.get('location'), `/sf/s/${j.search_id}`);
+    const img = await fetch(base + '?mode=image', { redirect: 'manual' });
+    assert.match(img.headers.get('location'), /^https:\/\/s\.1688\.com\/youyuan\/.*imageAddress=https%3A%2F%2Fcbu01/);
+    const page = await fetch(`${host}/sf/s/${j.search_id}`);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), new RegExp(j.search_id));
+    const p1 = await (await fetch(`${host}/sf/s/${j.search_id}/page/1`)).json();
+    assert.deepEqual([p1.currency, p1.more, p1.items[0].id, p1.items[0].title], ['EUR', true, '9001', 'EN:第1页']);
+    await fetch(`${host}/sf/s/${j.search_id}/page/1`);                 // cached: TMAPI not called again
+    const p3 = await (await fetch(`${host}/sf/s/${j.search_id}/page/3`)).json();
+    assert.equal(p3.more, false);
+    assert.deepEqual(pageCalls, [['https://cbu01.alicdn.com/x.jpg', 1], ['https://cbu01.alicdn.com/x.jpg', 3]]);
+    assert.equal((await fetch(`${host}/sf/s/nope/page/1`)).status, 404);
     const kw = await fetch(base + '?mode=keyword_mobile', { redirect: 'manual' });
     assert.equal(kw.headers.get('location'), 'https://m.1688.com/offer_search/-6D7033.html?keywords=' + encodeURIComponent('女装外套0'));
     assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/sf/go/nope`, { redirect: 'manual' })).status, 404);

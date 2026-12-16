@@ -16,7 +16,8 @@
 //
 // Routes:  /sf/lens           fox bubble photo search (public, rate limited), titles translated
 //          /sf/translate      Chinese → user's language for the fox (1688 pages read by on-device OCR)
-//          /sf/go/:id         "See all on 1688": redirect to 1688's own search for a fox search
+//          /sf/go/:id         "See all the offers": the full list of a fox search (/sf/s/:id)
+//          /sf/s/:id          that list: a mobile page, 20 offers per page, infinite scroll
 //          /admin/snapfox/*  Tarik (behind server.js's x-admin-token middleware)
 //          /sf/op/*          Guangzhou operators (Bearer token, sha256 in sf_operators)
 // Not yet: customer checkout + Stripe (milestone 3), operator web page (milestone 2).
@@ -60,14 +61,19 @@ const SF_GLOSSARY_EN = [
   ['加采购车', 'add to purchase cart'], ['立即订购', 'order now'], ['联系供应商', 'contact supplier'], ['旺旺', 'seller chat'],
   ['七天无理由', '7-day no-reason returns'], ['偏小', 'runs small'], ['偏大', 'runs large'], ['均码', 'one size'],
 ].sort((a, b) => b[0].length - a[0].length);
-// "See all on 1688" (GET /sf/go/:id): which 1688 search the fox's search opens. Changeable here
-// without a new APK; /sf/go/:id/test lists every mode to try them on a phone.
-const SF_1688_SEARCH_MODE = 'image';
+// "See all the offers" (GET /sf/go/:id). 1688's own searches (photo AND keywords, even m.1688.com)
+// demand a 1688 account since Dec 2026 (Tarik's test, 16/12): only offer pages open without one. So
+// the default is our own list (/sf/s/:id, from TMAPI); the 1688 searches stay for logged-in users and
+// tests (/sf/go/:id?mode=…, /sf/go/:id/test). Changeable here without a new APK.
+const SF_1688_SEARCH_MODE = 'list';
 const SF_1688_SEARCH_URLS = {
+  list: s => `/sf/s/${s.id}`,
   image: s => s.img_url && `https://s.1688.com/youyuan/index.htm?tab=imageSearch&imageAddress=${encodeURIComponent(s.img_url)}`,
   keyword_mobile: s => `https://m.1688.com/offer_search/-6D7033.html?keywords=${encodeURIComponent(s.keywords)}`,
   keyword: s => `https://s.1688.com/selloffer/offer_search.htm?charset=utf8&keywords=${encodeURIComponent(s.keywords)}`,
 };
+const SF_LIST_MAX_PAGES = 25;              // 20 offers a page (before filtering) → up to ~500 offers
+const SF_LIST_PAGES_PER_IP_HOUR = 120;     // each new page = 1 TMAPI call (20 credits)
 const SF_SEARCH_KEEP_DAYS = 14;
 
 // 1 CNY in GBP/EUR/USD (open.er-api.com, like cnyToUsd() in server.js), refreshed every 12 h.
@@ -271,7 +277,17 @@ function init(db) {
       keywords   TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS sf_lens_pages (
+      search_id  TEXT NOT NULL,
+      page       INTEGER NOT NULL,
+      items      TEXT NOT NULL,             -- JSON, priced + translated, 1688's order
+      PRIMARY KEY (search_id, page)
+    );
   `);
+  const cols = db.prepare('PRAGMA table_info(sf_lens_searches)').all().map(c => c.name);
+  if (!cols.includes('currency')) db.exec("ALTER TABLE sf_lens_searches ADD COLUMN currency TEXT NOT NULL DEFAULT 'GBP'");
+  if (!cols.includes('lang')) db.exec("ALTER TABLE sf_lens_searches ADD COLUMN lang TEXT NOT NULL DEFAULT 'en'");
+  db.exec('DELETE FROM sf_lens_pages WHERE search_id NOT IN (SELECT id FROM sf_lens_searches)');
   db.prepare(`DELETE FROM sf_lens_searches WHERE created_at < datetime('now', ?)`).run(`-${SF_SEARCH_KEEP_DAYS} days`);
 }
 
@@ -732,6 +748,21 @@ function mount(app, db, opts = {}) {
   //     delivered_minor, sales, url }] }
   // Cheapest first, at most SF_LENS_RESULTS. delivered_minor = quote() for one piece of SF_LENS_WEIGHT_KG.
   // search_id → GET /sf/go/:search_id opens the same search on 1688 (hundreds of offers).
+  // A TMAPI search item → what the fox and the list show (price of the whole lot, "≈ delivered").
+  const priced = (i, rate) => {
+    const lot = Math.max(1, parseInt(i.moq, 10) || 1, parseInt(i.quantity_begin, 10) || 1);
+    const cny = +(parseFloat(i.price) * lot).toFixed(2);
+    return { id: String(i.item_id), title_cn: String(i.title || '').slice(0, 200), image: i.img || null, lot,
+             price_cny: cny, price_minor: Math.round(cny * rate * 100),
+             delivered_minor: quote({ lines: [{ unitCny: cny, qty: 1, weightKg: SF_LENS_WEIGHT_KG }], cnyRate: rate }).totalMinor,
+             sales: i.sale_info?.sale_quantity_int || 0, url: `https://detail.1688.com/offer/${i.item_id}.html` };
+  };
+  const priceAndTranslate = async (items, lang) => {
+    const titles = await translate(items.map(i => i.title_cn), lang).catch(() => items.map(i => i.title_cn));
+    items.forEach((it, k) => { it.title = titles[k] || it.title_cn; });
+    return items;
+  };
+
   const P = express.Router();
   P.post('/lens', express.raw({ type: () => true, limit: '400kb' }), wrap(async (req, res) => {
     if (!opts.lensFind) throw httpError(503, 'photo search unavailable');
@@ -741,21 +772,13 @@ function mount(app, db, opts = {}) {
     const f = await opts.lensFind(buf, opts.lensIp ? opts.lensIp(req) : req.ip);
     if (f.status !== 200) return res.status(f.status).json(f.body);
     const rate = await cnyRate(currency);
-    const items = f.raw.map(i => {
-      const lot = Math.max(1, parseInt(i.moq, 10) || 1, parseInt(i.quantity_begin, 10) || 1);
-      const cny = +(parseFloat(i.price) * lot).toFixed(2);
-      return { id: String(i.item_id), title_cn: String(i.title || '').slice(0, 200), image: i.img || null, lot,
-               price_cny: cny, price_minor: Math.round(cny * rate * 100),
-               delivered_minor: quote({ lines: [{ unitCny: cny, qty: 1, weightKg: SF_LENS_WEIGHT_KG }], cnyRate: rate }).totalMinor,
-               sales: i.sale_info?.sale_quantity_int || 0, url: `https://detail.1688.com/offer/${i.item_id}.html` };
-    }).sort((a, b) => a.price_cny - b.price_cny).slice(0, SF_LENS_RESULTS);
     const lang = sfLang(req.query.lang);
-    const titles = await translate(items.map(i => i.title_cn), lang).catch(() => items.map(i => i.title_cn));
-    items.forEach((it, k) => { it.title = titles[k] || it.title_cn; });
+    const items = await priceAndTranslate(f.raw.map(i => priced(i, rate)).sort((a, b) => a.price_cny - b.price_cny)
+      .slice(0, SF_LENS_RESULTS), lang);
     // Keywords for 1688's text search: the title of the most relevant offer (TMAPI's order, before sorting).
     const search_id = crypto.randomBytes(9).toString('base64url');
-    db.prepare('INSERT INTO sf_lens_searches (id, img_url, keywords) VALUES (?, ?, ?)')
-      .run(search_id, f.img || null, String(f.raw[0]?.title || '').slice(0, 30));
+    db.prepare('INSERT INTO sf_lens_searches (id, img_url, keywords, currency, lang) VALUES (?, ?, ?, ?, ?)')
+      .run(search_id, f.img || null, String(f.raw[0]?.title || '').slice(0, 30), currency, lang);
     res.json({ currency, cny_rate: rate, search_id, items });
   }));
 
@@ -776,13 +799,57 @@ function mount(app, db, opts = {}) {
     res.json({ lang, texts: await translate(texts, lang) });
   }));
 
-  // GET /sf/go/:id[?mode=image|keyword_mobile|keyword] → 1688's own search for this fox search.
   const search = id => db.prepare('SELECT * FROM sf_lens_searches WHERE id = ?').get(String(id));
+
+  // GET /sf/s/:id/page/:n → { page, items, more }: page n of the full list (cached: never paid twice).
+  const pageHits = new Map();
+  const loading = new Map();               // "id:n" → promise, so a double scroll costs one call
+  P.get('/s/:id/page/:n', wrap(async (req, res) => {
+    const s = search(req.params.id);
+    if (!s) throw httpError(404, 'search expired');
+    const n = intId(req.params.n);
+    if (n > SF_LIST_MAX_PAGES) return res.json({ page: n, items: [], more: false });
+    const cached = db.prepare('SELECT items FROM sf_lens_pages WHERE search_id = ? AND page = ?').get(s.id, n);
+    let items;
+    if (cached) items = JSON.parse(cached.items);
+    else {
+      if (!s.img_url || !opts.lensPage) throw httpError(503, 'list unavailable');
+      const key = `${s.id}:${n}`;
+      if (!loading.has(key)) {
+        const ip = opts.lensIp ? opts.lensIp(req) : req.ip;
+        const hits = (pageHits.get(ip) || []).filter(t => Date.now() - t < 3600_000);
+        if (hits.length >= SF_LIST_PAGES_PER_IP_HOUR) throw httpError(429, 'too many pages, try again later');
+        pageHits.set(ip, [...hits, Date.now()]);
+        if (pageHits.size > 5000) pageHits.clear();
+        loading.set(key, (async () => {
+          const p = await opts.lensPage(s.img_url, n);
+          if (!p) return null;
+          const rate = await cnyRate(s.currency);
+          const out = { found: p.found, items: await priceAndTranslate(p.items.map(i => priced(i, rate)), s.lang) };
+          db.prepare('INSERT OR REPLACE INTO sf_lens_pages (search_id, page, items) VALUES (?, ?, ?)')
+            .run(s.id, n, JSON.stringify(out));
+          return out;
+        })().finally(() => loading.delete(key)));
+      }
+      items = await loading.get(key);
+      if (!items) throw httpError(503, '1688 search unavailable, try again in a moment');
+    }
+    res.json({ page: n, currency: s.currency, items: items.items, more: items.found > 0 && n < SF_LIST_MAX_PAGES });
+  }));
+
+  // GET /sf/s/:id → the full list page (opened in the phone's browser from the fox's "See all").
+  P.get('/s/:id', (req, res) => {
+    const s = search(req.params.id);
+    if (!s) return res.status(404).type('html').send('<p style="font:18px sans-serif;padding:20px">This search has expired. Drop the fox on the product again 🦊</p>');
+    res.type('html').set('Cache-Control', 'no-store').send(listPage(s));
+  });
+
+  // GET /sf/go/:id[?mode=list|image|keyword_mobile|keyword] → the full list for this fox search.
   P.get('/go/:id', (req, res) => {
     const s = search(req.params.id);
     if (!s) return res.status(404).send('Search expired');
     const want = SF_1688_SEARCH_URLS[req.query.mode] ? req.query.mode : SF_1688_SEARCH_MODE;
-    const url = SF_1688_SEARCH_URLS[want](s) || SF_1688_SEARCH_URLS.keyword_mobile(s);
+    const url = SF_1688_SEARCH_URLS[want](s) || SF_1688_SEARCH_URLS.list(s);
     res.redirect(302, url);
   });
   // Test page: one link per mode, to find on a phone which one opens the full list (app or browser).
@@ -803,6 +870,101 @@ function mount(app, db, opts = {}) {
   const timer = opts.noTimer ? null : setInterval(() => { try { sweepNoTracking(); } catch (e) { console.error('[snapfox] sweep', e); } }, 3600_000);
   timer?.unref?.();
   return { store: S, sweepNoTracking };
+}
+
+// ── Full list page (/sf/s/:id) ───────────────────────────────────────────────────────────────────
+// Plain HTML + JS, English UI (titles come translated in the search's language). Cards open the 1688
+// offer page (it opens without a 1688 account, unlike 1688's search pages).
+function listPage(s) {
+  const loc = { GBP: 'en-GB', EUR: 'fr-FR', USD: 'en-US' }[s.currency] || 'en-GB';
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SnapFox · all the offers on 1688</title>
+<style>
+  :root { --o:#ff6a00; --ink:#1a1a1a; --grey:#6b6b6b; --bg:#fff8f2; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.35 system-ui,-apple-system,Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+  header { position:sticky; top:0; z-index:2; background:#fff; padding:10px 14px 8px; box-shadow:0 2px 10px #0001; }
+  h1 { margin:0; font-size:19px; font-weight:900; }
+  h1 span { color:var(--o); }
+  .sub { color:var(--grey); font-size:13px; margin-top:2px; }
+  .sort { display:flex; gap:6px; margin-top:8px; overflow-x:auto; }
+  .sort button { border:1px solid #e3d6cc; background:#fff; border-radius:16px; padding:6px 12px; font:600 13px system-ui,sans-serif; color:var(--ink); white-space:nowrap; }
+  .sort button.on { background:var(--o); border-color:var(--o); color:#fff; }
+  main { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:10px; padding:12px; }
+  a.card { display:block; background:#fff; border-radius:14px; overflow:hidden; text-decoration:none; color:inherit; box-shadow:0 3px 12px #0000000f; }
+  .ph { position:relative; aspect-ratio:1; background:#f1ece7; }
+  .ph img { width:100%; height:100%; object-fit:cover; display:block; }
+  .lot { position:absolute; left:6px; top:6px; background:#000a; color:#fff; font-size:11px; padding:2px 6px; border-radius:8px; }
+  .b { padding:8px 9px 10px; }
+  .t { font-size:12.5px; height:2.7em; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .p { font-weight:800; font-size:16px; margin-top:4px; }
+  .d { color:var(--grey); font-size:11.5px; }
+  #more { grid-column:1/-1; text-align:center; color:var(--grey); padding:18px; }
+  .note { margin:0 12px 24px; color:var(--grey); font-size:12px; text-align:center; }
+</style></head>
+<body>
+<header>
+  <h1>🦊 Snap<span>Fox</span> · all the offers</h1>
+  <div class="sub" id="count">Loading the offers from 1688…</div>
+  <div class="sort">
+    <button data-s="best" class="on">Best match</button>
+    <button data-s="cheap">Cheapest</button>
+    <button data-s="sold">Most sold</button>
+  </div>
+</header>
+<main id="grid"><div id="more">Loading…</div></main>
+<p class="note">Factory prices on 1688 · ≈ delivered to you by SnapFox (estimate for 0.5 kg).<br>Tap an offer to open it on 1688, then tap the fox to translate the page.</p>
+<script>
+const ID = ${JSON.stringify(s.id)}, CUR = ${JSON.stringify(s.currency)};
+const money = m => new Intl.NumberFormat(${JSON.stringify(loc)}, { style: 'currency', currency: CUR }).format(m / 100);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const grid = document.getElementById('grid'), more = document.getElementById('more'), count = document.getElementById('count');
+let all = [], seen = new Set(), page = 0, hasMore = true, busy = false, sort = 'best', tries = 0;
+
+function card(it) {
+  return '<a class="card" href="' + esc(it.url) + '" rel="noopener">'
+    + '<div class="ph">' + (it.image ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + esc(it.image) + '" alt="">' : '')
+    + (it.lot > 1 ? '<span class="lot">lot of ' + it.lot + '</span>' : '') + '</div>'
+    + '<div class="b"><div class="t">' + esc(it.title || it.title_cn) + '</div>'
+    + '<div class="p">' + money(it.price_minor) + '</div>'
+    + '<div class="d">≈ ' + money(it.delivered_minor) + ' delivered' + (it.sales ? ' · ' + it.sales + ' sold' : '') + '</div></div></a>';
+}
+function render() {
+  const list = sort === 'cheap' ? [...all].sort((a, b) => a.price_cny - b.price_cny)
+             : sort === 'sold' ? [...all].sort((a, b) => b.sales - a.sales) : all;
+  grid.innerHTML = list.map(card).join('');
+  grid.appendChild(more);
+  count.textContent = all.length + ' offers' + (hasMore ? ' so far · scroll for more' : '')
+    + (sort !== 'best' && hasMore ? ' (sorted among those loaded)' : '');
+}
+async function load() {
+  if (busy || !hasMore) return;
+  busy = true; more.textContent = 'Loading more offers…';
+  try {
+    const r = await fetch('/sf/s/' + ID + '/page/' + (page + 1));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'error');
+    page = j.page; hasMore = j.more; tries = 0;
+    for (const it of j.items) if (!seen.has(it.id)) { seen.add(it.id); all.push(it); }
+    more.textContent = hasMore ? '' : (all.length ? 'That\\'s all 1688 found for this photo.' : 'Nothing found on 1688 for this photo.');
+    render();
+  } catch (e) {
+    more.textContent = e.message + ' — tap to retry';
+    more.onclick = () => { more.onclick = null; load(); };
+    tries++;                               // no more auto-loading until the retry button is tapped
+  } finally { busy = false; }
+  if (hasMore && tries === 0 && more.getBoundingClientRect().top < innerHeight + 600) load();
+}
+new IntersectionObserver(e => { if (e[0].isIntersecting && tries === 0) load(); }, { rootMargin: '600px' }).observe(more);
+document.querySelectorAll('.sort button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.sort button').forEach(x => x.classList.toggle('on', x === b));
+  sort = b.dataset.s; render();
+});
+load();
+</script>
+</body></html>`;
 }
 
 module.exports = {

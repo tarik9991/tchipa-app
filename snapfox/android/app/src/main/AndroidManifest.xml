@@ -51,6 +51,13 @@
             android:excludeFromRecents="true"
             android:taskAffinity="uk.snapfox.app.photo"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- 🎤 Talk to the fox (Google's voice typing), see VoiceActivity.kt. -->
+        <activity
+            android:name=".VoiceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="uk.snapfox.app.voice"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.photos"
@@ -74,6 +81,12 @@
     <queries>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>

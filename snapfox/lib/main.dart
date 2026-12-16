@@ -371,7 +371,8 @@ class _HowItWorks extends StatelessWidget {
     const steps = [
       ('1', 'Drop the fox on a product — or snap it', 'In TikTok, Instagram, Amazon, any website. Or take a photo of anything in a shop or in the street.'),
       ('2', 'See the factory prices', 'About 10 matches from 1688, cheapest first, in your currency.'),
-      ('3', 'Check it with your own eyes', 'Open the 1688 page in your browser, then tap the fox to translate it.'),
+      ('3', 'Ask the fox', 'Tap the fox → « Talk to me »: sizes, stock, delivered price… type or just talk 🎤.'),
+      ('4', 'Check it with your own eyes', 'Open the 1688 page, then tap the fox to translate it.'),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       const Text('How it works', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: kInk)),

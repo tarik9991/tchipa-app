@@ -59,6 +59,8 @@ class FoxService : Service() {
         const val ACTION_RESKIN = "uk.snapfox.app.fox.RESKIN"     // country changed in the app
         const val ACTION_PHOTO = "uk.snapfox.app.fox.PHOTO"       // search a photo (PhotoActivity), EXTRA_PATH
         const val EXTRA_PATH = "path"
+        const val ACTION_VOICE = "uk.snapfox.app.fox.VOICE"       // spoken question (VoiceActivity), EXTRA_TEXT
+        const val EXTRA_TEXT = "text"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_CAPTURE = "capture"
@@ -93,6 +95,14 @@ class FoxService : Service() {
     private var busy = false                       // a search or a translation is running
     private var lastResult: SnapApi.Result? = null
     private var translator: ScreenTranslator? = null
+    // 💬 Chat in the bubble
+    private var chat: ChatPanel? = null
+    private val chatLog = ArrayList<Pair<String, String>>()   // (user|fox, text)
+    private var chatItem: SnapApi.Item? = null                // product being discussed (last one opened)
+    private var chatCurrency = "GBP"
+    private var chatBusy = false
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var ttsReady = false
     // Fox look
     private var country = "GB"
     private var still: Bitmap? = null
@@ -126,6 +136,10 @@ class FoxService : Service() {
                 }
             }
             ACTION_RESKIN -> loadSkin()
+            ACTION_VOICE -> if (!running) stopSelf() else intent.getStringExtra(EXTRA_TEXT)?.let { q ->
+                showChat()
+                askFox(q, spoken = true)
+            }
             ACTION_PHOTO -> if (!running) stopSelf() else {
                 val bmp = intent.getStringExtra(EXTRA_PATH)?.let { runCatching { BitmapFactory.decodeFile(it) }.getOrNull() }
                 if (bmp == null) toast("Couldn't read the photo, try again")
@@ -146,7 +160,8 @@ class FoxService : Service() {
     override fun onDestroy() {
         running = false
         main.removeCallbacksAndMessages(null)
-        hideChip(); hideMarker(); closePanel(); closeTranslation()
+        hideChip(); hideMarker(); closePanel(); closeTranslation(); closeChat()
+        tts?.shutdown()
         listOf(bubble, closeView).forEach { v -> v?.let { runCatching { wm.removeView(it) } } }
         bubble = null
         closeView = null
@@ -238,7 +253,7 @@ class FoxService : Service() {
         val r = reader
         if (projection == null || d == null || r == null) { askConsent(a); return }
         capturing = true
-        hideChip(); hideMarker(); closePanel(); closeTranslation()
+        hideChip(); hideMarker(); closePanel(); closeTranslation(); closeChat()
         stopFox()
         lastImage?.close(); lastImage = null
         d.surface = r.surface
@@ -309,6 +324,7 @@ class FoxService : Service() {
                 res.onSuccess { r ->
                     searchDone(r.items.isNotEmpty())
                     lastResult = r
+                    chatCurrency = r.currency
                     showPanel(r)
                     translateTitles(r)
                 }.onFailure { e ->
@@ -335,7 +351,11 @@ class FoxService : Service() {
     private fun showPanel(r: SnapApi.Result) {
         closePanel()
         val s = screenSize()
-        val v = ResultsPanel(this, r, onOpen = { open1688(SnapApi.productUrl(it, r.currency)) }, onSeeAll = { url -> open1688(url) },
+        val v = ResultsPanel(this, r, onOpen = {
+            if (chatItem?.id != it.id) chatLog.clear()
+            chatItem = it; chatCurrency = r.currency
+            open1688(SnapApi.productUrl(it, r.currency))
+        }, onSeeAll = { url -> open1688(url) },
             onClose = { closePanel() })
         val lp = WindowManager.LayoutParams(s.x - dp(16), (s.y * 0.62).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -633,6 +653,7 @@ class FoxService : Service() {
         fun add(v: View) = col.addView(v, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(6) })
         add(chipButton("🔍  Find it cheaper (whole screen)", true) { hideChip(); perform(Action.Search(null)) })
+        add(chipButton("💬  Talk to me", false) { hideChip(); showChat() })
         add(chipButton("文→A  Translate this page", false) { hideChip(); perform(Action.Translate) })
         add(chipButton("📷  Take a photo of a product", false) { hideChip(); openPhoto(gallery = false) })
         add(chipButton("🖼  Search a photo from my gallery", false) { hideChip(); openPhoto(gallery = true) })
@@ -644,6 +665,87 @@ class FoxService : Service() {
             gravity = Gravity.CENTER
         })
         showChip(col, 8_000)
+    }
+
+    // ── 💬 Chat in the bubble ──
+    private fun showChat() {
+        if (chat != null) return
+        hideChip(); hideMarker(); closePanel()
+        val s = screenSize()
+        val v = ChatPanel(this, chatItem?.title, chatLog,
+            onSend = { askFox(it, spoken = false) },
+            onMic = { openVoice() },
+            onForgetSubject = { chatItem = null; chatLog.clear(); closeChat(); showChat() },
+            onClose = { closeChat() })
+        // Focusable (keyboard), touches outside go to the app below. At the top: the keyboard can't hide it.
+        val lp = WindowManager.LayoutParams(s.x - dp(16), (s.y * 0.46).toInt(),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(36)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+        }
+        runCatching { wm.addView(v, lp) }
+        chat = v
+        bubbleToFront()
+    }
+
+    private fun closeChat() {
+        chat?.let { runCatching { wm.removeView(it) } }
+        chat = null
+    }
+
+    // Last search's offers, as text for the fox when no product is open.
+    private fun searchContext(): String? = lastResult?.let { r ->
+        r.items.take(10).mapIndexed { i, it ->
+            "${i + 1}. ${it.title} — ${SnapApi.money(it.priceMinor, r.currency)} on 1688, ≈ ${SnapApi.money(it.deliveredMinor, r.currency)} delivered" +
+                (if (it.sales > 0) ", ${it.sales} sold" else "")
+        }.joinToString("\n")
+    }
+
+    private fun askFox(q: String, spoken: Boolean) {
+        val cp = chat ?: return
+        if (chatBusy) { toast("One question at a time 🦊"); return }
+        chatBusy = true
+        cp.add(q, true)
+        val wait = cp.add("…", false)
+        val history = chatLog.toList()
+        val item = chatItem
+        val ctx = if (item == null) searchContext() else null
+        val cur = chatCurrency
+        SnapApi.io.execute {
+            val res = runCatching { SnapApi.ask(q, history, item?.id, ctx, cur) }
+            main.post {
+                chatBusy = false
+                res.onSuccess { a ->
+                    chatLog.add("user" to q); chatLog.add("fox" to a)
+                    chat?.update(wait, a)
+                    if (spoken) speak(a)
+                }.onFailure { e -> chat?.update(wait, e.message ?: "Oops, try again") }
+            }
+        }
+    }
+
+    private fun openVoice() {
+        try {
+            startActivity(Intent(this, VoiceActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+        } catch (e: Exception) { toast("Voice typing unavailable") }
+    }
+
+    // The fox answers out loud when it was asked out loud (phone's language, no emoji read out).
+    private fun speak(text: String) {
+        val clean = text.replace(Regex("[\\p{So}\\p{Cn}]"), "").trim()
+        val t = tts
+        if (t != null && ttsReady) { t.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "fox"); return }
+        tts = android.speech.tts.TextToSpeech(this) { status ->
+            ttsReady = status == android.speech.tts.TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.language = java.util.Locale.getDefault()
+                tts?.speak(clean, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "fox")
+            }
+        }
     }
 
     // 📷 Camera / gallery (PhotoActivity) → back here with ACTION_PHOTO.

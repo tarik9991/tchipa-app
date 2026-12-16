@@ -298,5 +298,14 @@ test('offer sheet + product page + the fox answers from the sheet only', async (
     const bad = await fetch(`${host}/sf/ask`, { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id: '1039473514559', question: '  ' }) });
     assert.equal(bad.status, 400);
+    // In the bubble, no product open: general companion with the last search as context; no TMAPI call.
+    const calls = tmapiCalls;
+    const g = await fetch(`${host}/sf/ask`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ c: 'EUR', l: 'de', question: 'Which one is cheapest?', context: '1. Bag — 12,00 €' }) });
+    assert.equal(g.status, 200);
+    assert.match(seen[0].content, /floating bubble/);
+    assert.match(seen[0].content, /Answer in German/);
+    assert.match(seen[0].content, /WHAT THE CUSTOMER SEARCHED LAST[\s\S]*1\. Bag — 12,00 €/);
+    assert.equal(tmapiCalls, calls);
   } finally { server.close(); }
 });

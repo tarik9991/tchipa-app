@@ -63,6 +63,35 @@ object SnapApi {
         }
     }
 
+    // POST /sf/ask → the fox's answer. offerId = the product being discussed (null = in general, with
+    // `context` = the last search's offers). history = (user|fox, text). Throws with a message for the user.
+    fun ask(question: String, history: List<Pair<String, String>>, offerId: String?, context: String?, currency: String): String {
+        val c = URL("$BASE/sf/ask").openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 15_000
+            c.readTimeout = 60_000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            val h = org.json.JSONArray()
+            history.takeLast(6).forEach { (who, t) ->
+                h.put(JSONObject().put("role", if (who == "user") "user" else "assistant").put("content", t))
+            }
+            val body = JSONObject().put("question", question).put("l", lang).put("c", currency).put("history", h)
+            if (offerId != null) body.put("id", offerId)
+            if (!context.isNullOrBlank()) body.put("context", context)
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = c.responseCode
+            val text = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.readText() ?: ""
+            val j = runCatching { JSONObject(text) }.getOrNull()
+            if (code != 200 || j == null) throw RuntimeException(j?.optString("error")?.ifBlank { null }
+                ?: "I can't think right now, try again in a moment")
+            return j.getString("answer")
+        } finally {
+            c.disconnect()
+        }
+    }
+
     // POST /sf/translate {texts, lang} → translations in the same order. Throws on any failure.
     fun translate(texts: List<String>): List<String> {
         val c = URL("$BASE/sf/translate").openConnection() as HttpURLConnection

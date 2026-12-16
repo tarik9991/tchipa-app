@@ -291,6 +291,8 @@ test('offer sheet + product page + the fox answers from the sheet only', async (
     assert.match(seen[0].content, /Answer in French/);
     assert.match(seen[0].content, /Color: Brown, Size: S: OUT OF STOCK/);
     assert.match(seen[0].content, /Color: black, Size: M: 10 in stock/);
+    assert.match(seen[0].content, /In stock in Color black: Size M\./);
+    assert.match(seen[0].content, /Color Brown: OUT OF STOCK in every Size\./);
     assert.deepEqual(seen.slice(1).map(m => m.role), ['user', 'assistant', 'user']);   // injected "system" turn dropped
     assert.equal(seen.at(-1).content, 'Quelle taille ?');
     const bad = await fetch(`${host}/sf/ask`, { method: 'POST', headers: { 'content-type': 'application/json' },

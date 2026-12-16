@@ -955,6 +955,7 @@ function mount(app, db, opts = {}) {
       `Price on 1688: ${money(v.price_min_minor, v.currency)}${v.price_max_minor > v.price_min_minor ? ' to ' + money(v.price_max_minor, v.currency) : ''} per piece. Minimum order: ${v.moq} piece(s).`,
       `Delivered to the customer by SnapFox (estimate: 1688 price + shipping in China + SnapFox fee + international freight): from ${money(v.delivered_min_minor, v.currency)}. Delivery to Europe usually takes 10 to 20 days after purchase.`,
       `Options: ${v.options.map(o => `${o.name}: ${o.values.map(x => x.name).join(', ')}`).join(' | ') || 'none'}`,
+      ...availability(v),
       'Variants (stock, 1688 price, ≈ delivered):',
       ...v.variants.slice(0, 60).map(x => `- ${vname(x)}: ${x.stock > 0 ? x.stock + ' in stock' : 'OUT OF STOCK'}, ${money(x.price_minor, v.currency)}, ≈ ${money(x.delivered_minor, v.currency)}, ${x.weight_kg} kg`),
       `Total stock: ${v.stock}${v.sold_out ? ' (SOLD OUT)' : ''}. Sold in the last year: ${v.sold_year || 'unknown'}.`,
@@ -963,6 +964,24 @@ function mount(app, db, opts = {}) {
       'Not in this sheet: garment measurements / size chart (usually in the seller\'s photos on 1688), reviews.',
     ];
     return lines.join('\n');
+  }
+
+  // Availability spelled out per value of the first option ("Brown: XS, S, M, L, XL"): a small model
+  // misses rows in a long variant list (it forgot Brown XS on 17/12).
+  function availability(v) {
+    if (!v.options.length) return [];
+    const [first, ...rest] = v.options;
+    const inStock = v.variants.filter(x => x.stock > 0);
+    if (!rest.length) {
+      return [`In stock: ${first.values.filter((_, vi) => inStock.some(x => x.sel[0] === vi)).map(x => x.name).join(', ') || 'nothing'}.`];
+    }
+    return first.values.map((fv, fi) => {
+      const rows = inStock.filter(x => x.sel[0] === fi);
+      const others = rest.map((o, k) => o.values.filter((_, vi) => rows.some(x => x.sel[k + 1] === vi)).map(x => x.name).join(', '));
+      return rows.length
+        ? `In stock in ${first.name} ${fv.name}: ${rest.map((o, k) => `${o.name} ${others[k]}`).join('; ')}.`
+        : `${first.name} ${fv.name}: OUT OF STOCK in every ${rest.map(o => o.name).join('/')}.`;
+    });
   }
 
   // Small model: OpenRouter, else the VPS's Ollama. → { answer, model }

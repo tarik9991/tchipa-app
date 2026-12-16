@@ -3411,7 +3411,7 @@ async function lensFind(buf, ip) {
   const med = prices[Math.floor(prices.length / 2)] || 0;
   const keep = raw.filter(i => parseFloat(i.price) >= med / 3).slice(0, LENS_RESULTS);
   console.log(`[lens] ${ip} : ${found.data?.items?.length || 0} résultats 1688, ${keep.length} gardés`);
-  return { status: 200, raw: keep };
+  return { status: 200, raw: keep, img: conv.data.image_url };   // img: the photo on alicdn (1688 image search)
 }
 
 // Photo → 1688 search → { status, body } (body = { id, url, items } or { error }).

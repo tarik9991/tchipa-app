@@ -15,13 +15,21 @@ object SnapApi {
     data class Item(val id: String, val titleCn: String, var title: String, val image: String?, val lot: Int,
                     val priceCny: Double, val priceMinor: Long, val deliveredMinor: Long, val sales: Int,
                     val url: String)
-    data class Result(val currency: String, val items: List<Item>)
+    data class Result(val currency: String, val items: List<Item>, val searchId: String?) {
+        // 1688's own search for the same photo (hundreds of offers), via the server's redirect, so the
+        // target can change without a new APK.
+        val searchUrl: String? get() = searchId?.let { "$BASE/sf/go/$it" }
+    }
+
+    // Phone language if the server translates to it, else English.
+    val lang: String = java.util.Locale.getDefault().language.takeIf {
+        it in setOf("en", "fr", "es", "it", "de", "nl", "pt", "pl", "ar") } ?: "en"
 
     val io = Executors.newFixedThreadPool(4)
 
-    // POST /sf/lens?currency=GBP, body = JPEG. Throws with a message for the user.
+    // POST /sf/lens?currency=GBP&lang=en, body = JPEG. Throws with a message for the user.
     fun lens(jpeg: ByteArray, currency: String): Result {
-        val c = URL("$BASE/sf/lens?currency=$currency").openConnection() as HttpURLConnection
+        val c = URL("$BASE/sf/lens?currency=$currency&lang=$lang").openConnection() as HttpURLConnection
         try {
             c.requestMethod = "POST"
             c.connectTimeout = 15_000
@@ -42,11 +50,31 @@ object SnapApi {
             val arr = j.getJSONArray("items")
             val items = (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
-                Item(o.getString("id"), o.optString("title_cn"), o.optString("title_cn"),
+                Item(o.getString("id"), o.optString("title_cn"), o.optString("title").ifBlank { o.optString("title_cn") },
                      o.optString("image").ifBlank { null }, o.optInt("lot", 1), o.optDouble("price_cny"),
                      o.optLong("price_minor"), o.optLong("delivered_minor"), o.optInt("sales"), o.getString("url"))
             }
-            return Result(j.optString("currency", currency), items)
+            return Result(j.optString("currency", currency), items, j.optString("search_id").ifBlank { null })
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    // POST /sf/translate {texts, lang} → translations in the same order. Throws on any failure.
+    fun translate(texts: List<String>): List<String> {
+        val c = URL("$BASE/sf/translate").openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"
+            c.connectTimeout = 15_000
+            c.readTimeout = 45_000
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            val body = JSONObject().put("lang", lang).put("texts", org.json.JSONArray(texts))
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (c.responseCode != 200) throw RuntimeException("translate HTTP ${c.responseCode}")
+            val arr = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("texts")
+            if (arr.length() != texts.size) throw RuntimeException("translate: wrong count")
+            return (0 until arr.length()).map { arr.getString(it) }
         } finally {
             c.disconnect()
         }

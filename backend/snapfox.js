@@ -14,7 +14,9 @@
 // (deriveOrderStatus) and cached in sf_orders.status for listing. Every change goes through
 // applyLineEvent(), which checks LINE_TRANSITIONS and writes sf_events (audit trail shown to the customer).
 //
-// Routes:  /sf/lens           fox bubble photo search (public, rate limited)
+// Routes:  /sf/lens           fox bubble photo search (public, rate limited), titles translated
+//          /sf/translate      Chinese → user's language for the fox (1688 pages read by on-device OCR)
+//          /sf/go/:id         "See all on 1688": redirect to 1688's own search for a fox search
 //          /admin/snapfox/*  Tarik (behind server.js's x-admin-token middleware)
 //          /sf/op/*          Guangzhou operators (Bearer token, sha256 in sf_operators)
 // Not yet: customer checkout + Stripe (milestone 3), operator web page (milestone 2).
@@ -40,6 +42,34 @@ const SF_DELIVERY_NOTE_CN = '请送货上门，务必电话联系收件人，禁
 
 const SF_LENS_RESULTS = 10;               // rows in the fox's mini table
 const SF_LENS_WEIGHT_KG = 0.5;             // prudent weight for the "≈ delivered" figure (search pages give none)
+// Translation (Google's free web endpoint, unofficial: no key, may get throttled; swap for DeepL /
+// Google Cloud with a key if it does). Cached forever in sf_translations.
+const SF_TRANSLATE_URL = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=zh-CN&dt=t&tl=';
+const SF_TRANSLATE_LANGS = ['en', 'fr', 'es', 'it', 'de', 'nl', 'pt', 'pl', 'ar'];
+const SF_TRANSLATE_MAX_TEXTS = 150;        // per /sf/translate call (one screen of 1688 ≈ 30-80 lines)
+const SF_TRANSLATE_MAX_CHARS = 12000;
+const SF_TRANSLATE_CHUNK_CHARS = 3500;     // per request to the translator
+const SF_TRANSLATE_IP_PER_HOUR = 300;
+// 1688 jargon the translator gets wrong (包邮 → "package mail"): replaced before translating (English only).
+const SF_GLOSSARY_EN = [
+  ['支持一件代发', 'dropshipping supported'], ['一件代发', 'dropshipping (single piece OK)'], ['全国包邮', 'free shipping in China'],
+  ['包邮', 'free shipping in China'], ['现货', 'in stock'], ['预售', 'pre-order'], ['起批量', 'minimum order'],
+  ['起订量', 'minimum order'], ['起批', 'minimum order'], ['混批', 'mixed sizes/colours allowed'], ['回头率', 'repeat-buyer rate'],
+  ['48小时发货', 'ships within 48 h'], ['24小时发货', 'ships within 24 h'], ['厂家直销', 'factory direct'],
+  ['源头工厂', 'source factory'], ['实力商家', 'verified power seller'], ['诚信通', 'TrustPass seller'], ['超级工厂', 'super factory'],
+  ['加采购车', 'add to purchase cart'], ['立即订购', 'order now'], ['联系供应商', 'contact supplier'], ['旺旺', 'seller chat'],
+  ['七天无理由', '7-day no-reason returns'], ['偏小', 'runs small'], ['偏大', 'runs large'], ['均码', 'one size'],
+].sort((a, b) => b[0].length - a[0].length);
+// "See all on 1688" (GET /sf/go/:id): which 1688 search the fox's search opens. Changeable here
+// without a new APK; /sf/go/:id/test lists every mode to try them on a phone.
+const SF_1688_SEARCH_MODE = 'image';
+const SF_1688_SEARCH_URLS = {
+  image: s => s.img_url && `https://s.1688.com/youyuan/index.htm?tab=imageSearch&imageAddress=${encodeURIComponent(s.img_url)}`,
+  keyword_mobile: s => `https://m.1688.com/offer_search/-6D7033.html?keywords=${encodeURIComponent(s.keywords)}`,
+  keyword: s => `https://s.1688.com/selloffer/offer_search.htm?charset=utf8&keywords=${encodeURIComponent(s.keywords)}`,
+};
+const SF_SEARCH_KEEP_DAYS = 14;
+
 // 1 CNY in GBP/EUR/USD (open.er-api.com, like cnyToUsd() in server.js), refreshed every 12 h.
 const SF_RATE_FALLBACK = { GBP: 0.108, EUR: 0.128, USD: 0.14 };
 
@@ -228,8 +258,76 @@ function init(db) {
       created_at    TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(kind, ref_id)
     );
+    CREATE TABLE IF NOT EXISTS sf_translations (
+      src        TEXT NOT NULL,
+      lang       TEXT NOT NULL,
+      out        TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (src, lang)
+    );
+    CREATE TABLE IF NOT EXISTS sf_lens_searches (
+      id         TEXT PRIMARY KEY,
+      img_url    TEXT,
+      keywords   TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
+  db.prepare(`DELETE FROM sf_lens_searches WHERE created_at < datetime('now', ?)`).run(`-${SF_SEARCH_KEEP_DAYS} days`);
 }
+
+// ── Translation ──────────────────────────────────────────────────────────────────────────────────
+const HAN = /\p{Script=Han}/u;
+function glossary(t, lang) {
+  if (lang !== 'en') return t;
+  for (const [zh, en] of SF_GLOSSARY_EN) if (t.includes(zh)) t = t.split(zh).join(` ${en} `);
+  return t.replace(/\s+/g, ' ').trim();
+}
+
+// texts (one line each) → translations in the same order, via Google's web endpoint.
+async function googleTranslate(texts, lang) {
+  const r = await fetch(SF_TRANSLATE_URL + lang, {
+    method: 'POST', body: new URLSearchParams({ q: texts.join('\n') }),
+    headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(15_000) });
+  if (!r.ok) throw new Error(`translator HTTP ${r.status}`);
+  const out = ((await r.json())?.[0] || []).map(seg => seg?.[0] || '').join('').split('\n').map(x => x.trim());
+  if (out.length !== texts.length) throw new Error(`translator gave ${out.length} lines for ${texts.length}`);
+  return out;
+}
+
+function makeTranslator(db, engine = googleTranslate) {
+  const get = db.prepare('SELECT out FROM sf_translations WHERE src = ? AND lang = ?');
+  const put = db.prepare('INSERT OR REPLACE INTO sf_translations (src, lang, out) VALUES (?, ?, ?)');
+  // Strings without Chinese pass unchanged; a chunk the engine refuses is retried line by line, and a
+  // line that still fails comes back untranslated (never throws for one bad line).
+  return async function translate(texts, lang) {
+    const out = texts.map(t => String(t ?? '').replace(/\s+/g, ' ').trim());
+    const todo = [];
+    out.forEach((t, i) => {
+      if (!HAN.test(t)) return;
+      const pre = glossary(t, lang);
+      if (!HAN.test(pre)) { out[i] = pre; return; }
+      const c = get.get(pre, lang);
+      if (c) out[i] = c.out; else todo.push({ i, pre });
+    });
+    const chunks = [];
+    for (const t of todo) {
+      const last = chunks[chunks.length - 1];
+      if (last && last.reduce((n, x) => n + x.pre.length + 1, 0) + t.pre.length < SF_TRANSLATE_CHUNK_CHARS) last.push(t);
+      else chunks.push([t]);
+    }
+    await Promise.all(chunks.map(async ch => {
+      let res;
+      try { res = await engine(ch.map(x => x.pre), lang); }
+      catch (e) {
+        console.error('[snapfox] traduction:', e.message);
+        res = await Promise.all(ch.map(x => engine([x.pre], lang).then(r => r[0]).catch(() => null)));
+      }
+      ch.forEach((x, k) => { if (res[k]) { out[x.i] = res[k]; put.run(x.pre, lang, res[k]); } });
+    }));
+    return out;
+  };
+}
+const sfLang = l => { l = String(l || '').toLowerCase().slice(0, 2); return SF_TRANSLATE_LANGS.includes(l) ? l : 'en'; };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
@@ -299,6 +397,7 @@ function mount(app, db, opts = {}) {
   const log = opts.log || (m => console.log('[snapfox] ' + m));
   const S = makeStore(db);
   const tx = fn => db.transaction(fn);
+  const translate = makeTranslator(db, opts.translateEngine);
 
   const wrap = fn => async (req, res) => {
     try { await fn(req, res); }
@@ -628,9 +727,11 @@ function mount(app, db, opts = {}) {
   }));
 
   // ── Fox bubble photo search (public, rate limited by lensFind in server.js) ──
-  // POST /sf/lens?currency=GBP   body = the JPEG/PNG itself (≤ 300 KB)
-  // → { currency, cny_rate, items: [{ id, title_cn, image, price_cny, price_minor, delivered_minor, sales, url }] }
+  // POST /sf/lens?currency=GBP&lang=en   body = the JPEG/PNG itself (≤ 300 KB)
+  // → { currency, cny_rate, search_id, items: [{ id, title_cn, title, image, price_cny, price_minor,
+  //     delivered_minor, sales, url }] }
   // Cheapest first, at most SF_LENS_RESULTS. delivered_minor = quote() for one piece of SF_LENS_WEIGHT_KG.
+  // search_id → GET /sf/go/:search_id opens the same search on 1688 (hundreds of offers).
   const P = express.Router();
   P.post('/lens', express.raw({ type: () => true, limit: '400kb' }), wrap(async (req, res) => {
     if (!opts.lensFind) throw httpError(503, 'photo search unavailable');
@@ -648,8 +749,53 @@ function mount(app, db, opts = {}) {
                delivered_minor: quote({ lines: [{ unitCny: cny, qty: 1, weightKg: SF_LENS_WEIGHT_KG }], cnyRate: rate }).totalMinor,
                sales: i.sale_info?.sale_quantity_int || 0, url: `https://detail.1688.com/offer/${i.item_id}.html` };
     }).sort((a, b) => a.price_cny - b.price_cny).slice(0, SF_LENS_RESULTS);
-    res.json({ currency, cny_rate: rate, items });
+    const lang = sfLang(req.query.lang);
+    const titles = await translate(items.map(i => i.title_cn), lang).catch(() => items.map(i => i.title_cn));
+    items.forEach((it, k) => { it.title = titles[k] || it.title_cn; });
+    // Keywords for 1688's text search: the title of the most relevant offer (TMAPI's order, before sorting).
+    const search_id = crypto.randomBytes(9).toString('base64url');
+    db.prepare('INSERT INTO sf_lens_searches (id, img_url, keywords) VALUES (?, ?, ?)')
+      .run(search_id, f.img || null, String(f.raw[0]?.title || '').slice(0, 30));
+    res.json({ currency, cny_rate: rate, search_id, items });
   }));
+
+  // POST /sf/translate { texts: [...], lang } → { lang, texts: [...] } (same order)
+  const trHits = new Map();
+  P.post('/translate', express.json({ limit: '200kb' }), wrap(async (req, res) => {
+    const texts = req.body?.texts;
+    if (!Array.isArray(texts) || texts.length > SF_TRANSLATE_MAX_TEXTS
+        || texts.reduce((n, t) => n + String(t ?? '').length, 0) > SF_TRANSLATE_MAX_CHARS) {
+      throw httpError(400, `texts: array of at most ${SF_TRANSLATE_MAX_TEXTS} strings, ${SF_TRANSLATE_MAX_CHARS} chars`);
+    }
+    const ip = opts.lensIp ? opts.lensIp(req) : req.ip;
+    const hits = (trHits.get(ip) || []).filter(t => Date.now() - t < 3600_000);
+    if (hits.length >= SF_TRANSLATE_IP_PER_HOUR) throw httpError(429, 'too many translations, try again later');
+    trHits.set(ip, [...hits, Date.now()]);
+    if (trHits.size > 5000) trHits.clear();
+    const lang = sfLang(req.body?.lang);
+    res.json({ lang, texts: await translate(texts, lang) });
+  }));
+
+  // GET /sf/go/:id[?mode=image|keyword_mobile|keyword] → 1688's own search for this fox search.
+  const search = id => db.prepare('SELECT * FROM sf_lens_searches WHERE id = ?').get(String(id));
+  P.get('/go/:id', (req, res) => {
+    const s = search(req.params.id);
+    if (!s) return res.status(404).send('Search expired');
+    const want = SF_1688_SEARCH_URLS[req.query.mode] ? req.query.mode : SF_1688_SEARCH_MODE;
+    const url = SF_1688_SEARCH_URLS[want](s) || SF_1688_SEARCH_URLS.keyword_mobile(s);
+    res.redirect(302, url);
+  });
+  // Test page: one link per mode, to find on a phone which one opens the full list (app or browser).
+  P.get('/go/:id/test', (req, res) => {
+    const s = search(req.params.id);
+    if (!s) return res.status(404).send('Search expired');
+    const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const links = Object.entries(SF_1688_SEARCH_URLS).map(([m, f]) => f(s) &&
+      `<p><a href="${esc(f(s))}">${esc(m)}</a>${m === SF_1688_SEARCH_MODE ? ' (current)' : ''}</p>`).filter(Boolean).join('');
+    res.type('html').send(`<!DOCTYPE html><meta name="viewport" content="width=device-width"><title>SnapFox 1688 test</title>
+<body style="font:18px sans-serif;padding:16px">${s.img_url ? `<img src="${esc(s.img_url)}" style="max-width:160px"><br>` : ''}
+<p>${esc(s.keywords)}</p>${links}</body>`);
+  });
 
   app.use('/sf', P);
   app.use('/admin/snapfox', A);
@@ -661,5 +807,5 @@ function mount(app, db, opts = {}) {
 
 module.exports = {
   mount, init, quote, deriveOrderStatus, nextLineStatus, LINE_TRANSITIONS, LINE_STATUSES, SF_DELIVERY_NOTE_CN,
-  normWaybill, validTracking,
+  normWaybill, validTracking, makeTranslator,
 };

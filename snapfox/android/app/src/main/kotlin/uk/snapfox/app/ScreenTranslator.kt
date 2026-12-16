@@ -102,14 +102,19 @@ class ScreenTranslator(ctx: Context) {
     }
 
     // OCR → lines that contain Chinese, with their boxes in screenshot pixels.
-    fun ocr(bmp: Bitmap, done: (List<Line>?) -> Unit) {
-        recognizer.process(InputImage.fromBitmap(bmp, 0))
-            .addOnSuccessListener { text ->
-                done(text.textBlocks.flatMap { it.lines }
-                    .mapNotNull { l -> l.boundingBox?.let { Line(it, l.text) } }
-                    .filter { HAN.containsMatchIn(it.text) })
-            }
-            .addOnFailureListener { done(null) }
+    // err = the failure's message (shown to the user, to tell us what went wrong).
+    fun ocr(bmp: Bitmap, done: (List<Line>?, String?) -> Unit) {
+        try {
+            recognizer.process(InputImage.fromBitmap(bmp, 0))
+                .addOnSuccessListener { text ->
+                    done(text.textBlocks.flatMap { it.lines }
+                        .mapNotNull { l -> l.boundingBox?.let { Line(it, l.text) } }
+                        .filter { HAN.containsMatchIn(it.text) }, null)
+                }
+                .addOnFailureListener { e -> done(null, e.message ?: e.javaClass.simpleName) }
+        } catch (e: Throwable) {
+            done(null, e.message ?: e.javaClass.simpleName)
+        }
     }
 }
 

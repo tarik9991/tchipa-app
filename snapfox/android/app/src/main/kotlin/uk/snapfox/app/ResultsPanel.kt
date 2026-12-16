@@ -17,13 +17,14 @@ import android.widget.TextView
 
 // The mini table shown over the app the user is in (TikTok, Instagram, a shop…) once the fox has
 // searched: ~10 offers found on 1688, cheapest first. Each row = photo, title (translated), 1688 price
-// in the user's currency and "≈ delivered by SnapFox". A row or the big button opens the offer on
-// 1688 in the user's browser (most people in the UK cannot install the 1688 app).
+// in the user's currency and "≈ delivered by SnapFox". A row opens that offer on 1688; the big button
+// opens 1688's own search for the same photo (hundreds of offers, to choose from).
 @SuppressLint("SetTextI18n", "ViewConstructor")
 class ResultsPanel(
     ctx: Context,
     private val result: SnapApi.Result,
     private val onOpen: (SnapApi.Item) -> Unit,
+    private val onSeeAll: (String) -> Unit,
     private val onClose: () -> Unit,
 ) : LinearLayout(ctx) {
     private val main = Handler(Looper.getMainLooper())
@@ -72,7 +73,7 @@ class ResultsPanel(
             addView(ScrollView(ctx).apply { addView(list); isVerticalScrollBarEnabled = true },
                 LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
             addView(TextView(ctx).apply {
-                text = "See it with your own eyes on 1688  ↗"
+                text = "See all the offers on 1688  ↗"
                 textSize = 15.5f
                 setTypeface(typeface, Typeface.BOLD)
                 setTextColor(Color.WHITE)
@@ -80,10 +81,10 @@ class ResultsPanel(
                 setPadding(dp(12), dp(13), dp(12), dp(13))
                 background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                     intArrayOf(orange, Color.rgb(255, 61, 31))).apply { cornerRadius = dp(12).toFloat() }
-                setOnClickListener { onOpen(result.items.first()) }
+                setOnClickListener { result.searchUrl?.let(onSeeAll) ?: onOpen(result.items.first()) }
             }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10) })
             addView(TextView(ctx).apply {
-                text = "Opens the cheapest in your browser — or tap any row. Tap me there to translate the page."
+                text = "Hundreds of offers for this product — or tap a row to open just that one. Tap me there to translate."
                 textSize = 11.5f
                 gravity = Gravity.CENTER
                 setTextColor(Color.rgb(130, 130, 130))

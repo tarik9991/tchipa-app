@@ -310,8 +310,11 @@ class FoxService : Service() {
         }
     }
 
+    // Titles come translated from the server; only those still in Chinese (server translator down) go
+    // through ML Kit on the phone.
     private fun translateTitles(r: SnapApi.Result) {
-        if (r.items.isEmpty()) return
+        val han = Regex("\\p{IsHan}")
+        if (r.items.none { han.containsMatchIn(it.title) }) return
         val t = translator ?: ScreenTranslator(this).also { translator = it }
         t.translateAll(r.items.map { it.titleCn }) { out ->
             if (out == null) return@translateAll
@@ -323,7 +326,8 @@ class FoxService : Service() {
     private fun showPanel(r: SnapApi.Result) {
         closePanel()
         val s = screenSize()
-        val v = ResultsPanel(this, r, onOpen = { open1688(it) }, onClose = { closePanel() })
+        val v = ResultsPanel(this, r, onOpen = { open1688(it.url) }, onSeeAll = { url -> open1688(url) },
+            onClose = { closePanel() })
         val lp = WindowManager.LayoutParams(s.x - dp(16), (s.y * 0.62).toInt(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -343,10 +347,10 @@ class FoxService : Service() {
 
     // The offer page in the user's browser (or the 1688 app when it is installed and claims the link).
     // The fox stays on top: a hint says it can translate the page.
-    private fun open1688(item: SnapApi.Item) {
+    private fun open1688(url: String) {
         closePanel()
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {
             toast("No browser found to open 1688"); return
         }
@@ -358,21 +362,51 @@ class FoxService : Service() {
     private val busyTimeout = Runnable { if (busy) { busy = false; toast("Translation took too long, try again") } }
 
     private fun translate(bmp: Bitmap) {
+        // Apps that forbid screenshots (FLAG_SECURE) hand MediaProjection a black frame.
+        if (isBlank(bmp)) {
+            toast("This app hides its screen from SnapFox. Open the page in your browser instead.")
+            return
+        }
         busy = true
         main.removeCallbacks(busyTimeout)
         main.postDelayed(busyTimeout, 90_000)
         val t = translator ?: ScreenTranslator(this).also { translator = it }
         toast("🦊 Reading the page…")
-        t.ocr(bmp) { lines ->
-            if (lines == null) { busy = false; toast("Couldn't read the page, try again"); return@ocr }
-            if (lines.isEmpty()) { busy = false; toast("No Chinese text on this screen"); return@ocr }
-            t.translateAll(lines.map { it.text }, onModel = { toast("Downloading the translator (first time only)…") }) { out ->
-                busy = false
-                main.removeCallbacks(busyTimeout)
-                if (out == null) { toast("Translator unavailable — check your connection"); return@translateAll }
-                showTranslation(lines.mapIndexed { i, l -> l.box to out[i] })
+        t.ocr(bmp) { lines, err ->
+            if (lines == null) { done(); toast("Couldn't read the page ($err)"); return@ocr }
+            if (lines.isEmpty()) { done(); toast("No Chinese text on this screen"); return@ocr }
+            val texts = lines.map { it.text }
+            // Server first (better on 1688 jargon, cached); ML Kit on the phone if it can't be reached.
+            SnapApi.io.execute {
+                val server = runCatching { SnapApi.translate(texts) }
+                main.post {
+                    server.onSuccess { out ->
+                        done()
+                        showTranslation(lines.mapIndexed { i, l -> l.box to out[i] })
+                    }.onFailure {
+                        t.translateAll(texts, onModel = { toast("Downloading the translator (first time only)…") }) { out ->
+                            done()
+                            if (out == null) { toast("Translator unavailable — check your connection"); return@translateAll }
+                            showTranslation(lines.mapIndexed { i, l -> l.box to out[i] })
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private fun done() { busy = false; main.removeCallbacks(busyTimeout) }
+
+    // True when nearly every sampled pixel is black.
+    private fun isBlank(b: Bitmap): Boolean {
+        var dark = 0
+        var n = 0
+        for (y in 0 until b.height step maxOf(1, b.height / 40)) for (x in 0 until b.width step maxOf(1, b.width / 25)) {
+            val p = b.getPixel(x, y)
+            n++
+            if (Color.red(p) + Color.green(p) + Color.blue(p) < 24) dark++
+        }
+        return n > 0 && dark > n * 0.98
     }
 
     private fun showTranslation(lines: List<Pair<Rect, String>>) {

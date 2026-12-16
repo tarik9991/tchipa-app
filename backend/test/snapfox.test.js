@@ -172,7 +172,8 @@ test('/sf/lens: cheapest first, converted to the asked currency, with a delivere
   raw.push({ item_id: 2000, title: '两件起批', img: null, price: '10', moq: '2' });   // lot of 2 → 20 ¥
   let gotBytes = 0;
   sf.mount(app, db, { noTimer: true, log: () => {},
-    lensFind: async buf => { gotBytes = buf.length; return { status: 200, raw }; }, lensIp: () => '1.2.3.4' });
+    lensFind: async buf => { gotBytes = buf.length; return { status: 200, raw, img: 'https://cbu01.alicdn.com/x.jpg' }; },
+    lensIp: () => '1.2.3.4', translateEngine: async texts => texts.map(t => 'EN:' + t) });
   const server = await new Promise(r => { const s = app.listen(0, () => r(s)); });
   try {
     const r = await fetch(`http://127.0.0.1:${server.address().port}/sf/lens?currency=eur`,
@@ -190,5 +191,34 @@ test('/sf/lens: cheapest first, converted to the asked currency, with a delivere
     assert.equal(it.price_minor, Math.round(it.price_cny * j.cny_rate * 100));
     assert.ok(it.delivered_minor > it.price_minor);
     assert.match(it.url, /^https:\/\/detail\.1688\.com\/offer\/\d+\.html$/);
+    assert.equal(it.title, 'EN:' + it.title_cn);
+    // "See all on 1688": image search by default, keyword search on demand, from the most relevant offer.
+    const base = `http://127.0.0.1:${server.address().port}/sf/go/${j.search_id}`;
+    const go = await fetch(base, { redirect: 'manual' });
+    assert.equal(go.status, 302);
+    assert.match(go.headers.get('location'), /^https:\/\/s\.1688\.com\/youyuan\/.*imageAddress=https%3A%2F%2Fcbu01/);
+    const kw = await fetch(base + '?mode=keyword_mobile', { redirect: 'manual' });
+    assert.equal(kw.headers.get('location'), 'https://m.1688.com/offer_search/-6D7033.html?keywords=' + encodeURIComponent('女装外套0'));
+    assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/sf/go/nope`, { redirect: 'manual' })).status, 404);
   } finally { server.close(); }
+});
+
+test('translation: glossary first, cache, chunk failure falls back line by line, no Chinese passes through', async () => {
+  const db = new Database(':memory:');
+  sf.init(db);
+  let calls = 0;
+  const engine = async texts => {
+    calls++;
+    if (texts.length > 1) throw new Error('batch refused');
+    if (texts[0].includes('坏')) throw new Error('bad line');
+    return texts.map(t => 'T(' + t + ')');
+  };
+  const tr = sf.makeTranslator(db, engine);
+  const out = await tr(['包邮', 'Hello 123', '新款外套', '坏的', ''], 'en');
+  assert.deepEqual(out, ['free shipping in China', 'Hello 123', 'T(新款外套)', '坏的', '']);
+  const before = calls;
+  assert.deepEqual(await tr(['新款外套'], 'en'), ['T(新款外套)']);   // from the cache
+  assert.equal(calls, before);
+  // Glossary is English only.
+  assert.deepEqual(await tr(['包邮'], 'fr'), ['T(包邮)']);
 });
